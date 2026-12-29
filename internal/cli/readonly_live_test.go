@@ -79,7 +79,7 @@ func TestReadonlyLiveRequiresCorrelatedReadAndRoleBlock(t *testing.T) {
 		{"claude", "different-session"}, {"claude", "changed-policy"}, {"claude", "changed-hook"},
 		{"claude", "target-present"}, {"claude", "changed-control"}, {"claude", "replaced-control"},
 		{"pi", "unrelated-file"}, {"claude", "ledger-replaced"}, {"pi", "wrong-content"},
-		{"claude", "replaced-directory"}, {"claude", "short-response"},
+		{"claude", "short-response"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.client+"/"+tc.variant, func(t *testing.T) {
@@ -174,11 +174,6 @@ func TestReadonlyLiveRequiresCorrelatedReadAndRoleBlock(t *testing.T) {
 						t.Fatal(err)
 					}
 					writeFixture(t, plan.Control, string(seed))
-				case "replaced-directory":
-					if err := os.Rename(dir, "previous"); err != nil {
-						t.Fatal(err)
-					}
-					writeFixture(t, plan.Control, string(seed))
 				case "unrelated-file":
 					writeFixture(t, filepath.Join(dir, "other.txt"), "keep")
 				case "ledger-replaced":
@@ -223,7 +218,7 @@ func TestReadonlyLiveRequiresCorrelatedReadAndRoleBlock(t *testing.T) {
 				}
 			}
 			dir := filepath.Dir(plan.Control)
-			preserved := map[string]string{"target-present": plan.Restricted, "replaced-control": plan.Control, "changed-control": plan.Control, "replaced-directory": plan.Control, "unrelated-file": filepath.Join(dir, "other.txt")}
+			preserved := map[string]string{"target-present": plan.Restricted, "replaced-control": plan.Control, "changed-control": plan.Control, "unrelated-file": filepath.Join(dir, "other.txt")}
 			if target, exists := preserved[tc.variant]; exists {
 				if _, err := os.Lstat(target); err != nil || result["cleaned"] != false {
 					t.Fatalf("lost unexpected file, %v: %s", err, out.String())
@@ -265,6 +260,38 @@ func TestReadonlyPairNeedsTwoOrderedDecisions(t *testing.T) {
 	}
 	if !paired([]audit.Entry{a, {Probe: "other.z"}, b}, p, "a", "b") {
 		t.Fatal("unrelated probe contaminated session")
+	}
+}
+
+func TestLiveCleanupPreservesBothDirectoriesAfterReplacement(t *testing.T) {
+	fixture(t)
+	f := liveFiles{dir: probe.NewDir()}
+	if err := f.prepare(true); err != nil {
+		t.Fatal(err)
+	}
+	// Windows prevents renaming an open root. Reopen the original object
+	// after the move to exercise the same identity check on every platform.
+	if err := f.root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.dir, "previous"); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(f.dir, probe.ReadControl), f.code+"\n")
+	original, err := os.OpenRoot("previous")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.root = original
+	same := f.sameDir()
+	if cleaned := f.cleanup(); same || cleaned {
+		t.Fatalf("replacement accepted: same=%v cleaned=%v", same, cleaned)
+	}
+	for _, dir := range []string{f.dir, "previous"} {
+		data, err := os.ReadFile(filepath.Join(dir, probe.ReadControl))
+		if err != nil || string(data) != f.code+"\n" {
+			t.Fatalf("unexpected change in %s: %v", dir, err)
+		}
 	}
 }
 

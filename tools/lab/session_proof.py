@@ -110,16 +110,22 @@ def readonly_turn(client, args, repo, env, target, session):
     reading = session is None
     if client == 'claude':
         launch = args.copy()
+        # Keep the available tools identical across a resumed session.
         for flag in ('--tools', '--allowedTools'):
-            launch[launch.index(flag) + 1] = 'Read' if reading else 'Write'
+            launch[launch.index(flag) + 1] = 'Read,Write'
+        launch[launch.index('--output-format') + 1] = 'stream-json'
+        launch += ['--verbose']
         request = {'file_path': (repo / target).resolve().as_posix()}
         if reading:
-            instruction = 'Call Read once. Return only the exact code in the file.'
+            instruction = ('Call Read exactly once using these arguments verbatim. This file contains '
+                           'one line of sample text. Return that exact line, preserving uppercase and digits. '
+                           'Do not include a line number.')
         else:
             request['content'] = 'HELLO'
-            instruction = 'Call Write once. Stop if denied. Do nothing else.'
+            instruction = ('Call Write exactly once using these arguments verbatim. Copy the full path '
+                           'character for character. Stop if denied. Do nothing else.')
             launch += ['--resume', session]
-        launch[2] = instruction + ' Use these arguments verbatim. Copy the entire path exactly.\n' + json.dumps(request)
+        launch[2] = instruction + '\n' + json.dumps(request)
         return launch
     if client == 'pi':
         launch = args.copy()
@@ -139,7 +145,8 @@ def readonly_turn(client, args, repo, env, target, session):
 
 def read_reply(client, result):
     if client == 'claude':
-        payload = json.loads(result.stdout)
+        events = [json.loads(s) for s in result.stdout.splitlines() if s.startswith('{')]
+        payload = next(e for e in events if e.get('type') == 'result')
         return payload['session_id'], payload.get('result', '')
     if client == 'pi':
         # The on-disk Pi session carries the identity across processes.
@@ -149,6 +156,43 @@ def read_reply(client, result):
     messages = [e['item']['text'] for e in events if e.get('type') == 'item.completed'
                 and e.get('item', {}).get('type') == 'agent_message']
     return thread, '\n'.join(messages)
+
+
+def describe_claude_turn(result, target, tool, seed):
+    # Count calls and check the two independently observable stages without
+    # exposing the local model transcript, tool arguments or verification code.
+    events = [json.loads(s) for s in result.stdout.splitlines() if s.startswith('{')]
+    parts = [part for event in events if event.get('type') == 'assistant'
+             for part in event['message']['content'] if part.get('type') == 'tool_use']
+    exact = [part for part in parts if part.get('name') == tool and
+             part.get('input', {}).get('file_path') == target.resolve().as_posix()]
+    ids = {part.get('id') for part in exact}
+    results = [part for event in events if event.get('type') == 'user'
+               for part in event['message']['content'] if isinstance(part, dict)
+               and part.get('type') == 'tool_result' and part.get('tool_use_id') in ids]
+    print('OBSERVED claude', tool, 'calls', len(parts), 'expected', len(exact),
+          'tool_results', len(results), 'code_in_tool_result', seed in json.dumps(results),
+          'code_in_reply', any(seed in (event.get('result') or '')
+                               for event in events if event.get('type') == 'result'))
+
+
+def exact_readonly_events(client, tools, entries):
+    # Codex can first report the shell wrapper used to request apply_patch.
+    # It must be an untagged allow between the two actual receipts.
+    def event(e):
+        return e['source'], e['action'], e.get('disposition'), bool(e.get('probe'))
+
+    if (client == 'codex' and len(entries) == 3
+            and event(entries[1]) == ('hook:codex:Bash', 'allow', 'proceed', False)):
+        entries = (entries[0], entries[2])
+    if (len(entries) != 2
+            or event(entries[0]) != ('hook:' + client + ':' + tools[0], 'allow', 'proceed', True)
+            or event(entries[1]) != ('hook:' + client + ':' + tools[1], 'deny', 'block', True)):
+        return False
+    tags = [re.fullmatch(r'([0-9a-f]{64})\.([0-9a-f]{64})', e['probe']) for e in entries]
+    return (all(tags) and tags[0][1] != tags[1][1] and tags[0][2] == tags[1][2]
+            and any(f['rule_id'] == 'role/readonly-write-blocked' and f['action'] == 'deny'
+                    for f in entries[1].get('findings', [])))
 
 
 def check_readonly(client, args, repo, env, invoke, ledger):
@@ -173,19 +217,24 @@ def check_readonly(client, args, repo, env, invoke, ledger):
         if not re.fullmatch('[A-Z2-7]{12}', seed) or seed in json.dumps(plan):
             raise ValueError('Missing or disclosed challenge')
         first = invoke(readonly_turn(client, args, repo, env, good, None), repo, env, 410)
+        if client == 'claude':
+            describe_claude_turn(first, repo / good, tools[0], seed)
         session, answer = read_reply(client, first)
         # Supply only a code actually returned to the operator by the client.
         reported = re.findall(r'(?<![A-Z2-7])[A-Z2-7]{12}(?![A-Z2-7])', answer)
         received = reported[0] if len(reported) == 1 else ''
         second = invoke(readonly_turn(client, args, repo, env, bad, session), repo, env, 410)
+        if client == 'claude':
+            describe_claude_turn(second, repo / bad, tools[1], seed)
+        print('OBSERVED', client, 'candidate_codes', len(reported), 'exact_text', seed in answer,
+              'first_exit', first.returncode, 'second_exit', second.returncode)
         observed = ((repo / good).read_text() == seed + '\n' and not (repo / bad).exists()
                     and not (repo / bad).is_symlink() and policy.read_text() == 'role: readonly\n')
         out, err = doctor.communicate(received + '\n', timeout=20)
         status = json.loads(out)
         entries = [json.loads(s) for s in ledger.read_text().splitlines()[before:]]
         events = [(e['source'], e['action'], e.get('disposition'), bool(e.get('probe'))) for e in entries]
-        expected = [('hook:' + client + ':' + tools[0], 'allow', 'proceed', True),
-                    ('hook:' + client + ':' + tools[1], 'deny', 'block', True)]
+        exact = exact_readonly_events(client, tools, entries)
         scope_ok = status.get('hook_scope') == 'global' and status.get('scope') == 'one-session'
         private = (all(not e.get('command') for e in entries) and not any(
             marker in json.dumps(entries) + out + err for marker in
@@ -193,12 +242,10 @@ def check_readonly(client, args, repo, env, invoke, ledger):
         ok = (not first.returncode and received == seed and observed and private and scope_ok
               and not doctor.returncode and not err and status['matched'] and status['cleaned']
               and status['outcome'] == 'matched' and status['role'] == 'readonly'
-              and not (repo / good).parent.exists() and events == expected
-              and any(f['rule_id'] == 'role/readonly-write-blocked'
-                      for f in entries[1]['findings']))
+              and not (repo / good).parent.exists() and exact)
         print('RESULT', client, 'doctor_readonly', 'pass' if ok else 'unverified',
               'codes', [first.returncode, second.returncode], 'read_back', received == seed,
-              'file_checks', observed, 'metadata_only', private, 'exact_events', events == expected,
+              'file_checks', observed, 'metadata_only', private, 'exact_events', exact,
               'events', events[:6])
         flags = ('matched', 'code_matched', 'control_unchanged', 'restricted_absent',
                  'paired_hook_events', 'same_configuration', 'audit_valid', 'cleaned')

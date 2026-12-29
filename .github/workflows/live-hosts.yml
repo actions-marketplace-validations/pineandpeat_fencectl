@@ -47,6 +47,9 @@ jobs:
       - name: Build a branch for a manual experiment
         if: ${{ !inputs.version }}
         run: go build -o "$RUNNER_TEMP/bin/fencectl" ./cmd/fencectl
+      - name: Check the independent read-only event expectations
+        if: env.LAB_TASK == 'readonly'
+        run: python3 tools/lab/test_session_proof.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.version
         with:
