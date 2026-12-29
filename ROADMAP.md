@@ -1,8 +1,8 @@
 # Roadmap
 
-[Public board](https://github.com/users/pineandpeat/projects/6) · [Current milestone](https://github.com/pineandpeat/fencectl/milestone/17) · [Release history](https://github.com/pineandpeat/fencectl/milestones?state=closed)
+[Public board](https://github.com/users/pineandpeat/projects/6) · [Validation milestone](https://github.com/pineandpeat/fencectl/milestone/17) · [Release history](https://github.com/pineandpeat/fencectl/milestones?state=closed)
 
-[v1.4.0](https://github.com/pineandpeat/fencectl/releases/tag/v1.4.0) shipped on 26 December 2026. See [release and installation checks](docs/TESTING.md#what-shipped-in-v140). The [five native coverage checks](https://github.com/pineandpeat/fencectl/actions/runs/51923754603) and the [client table and installation checks](https://github.com/pineandpeat/fencectl/actions/runs/51928144631/job/160550786625) were complete. Signed-in sessions, an independent install and the seven-day trial remain open. The board and linked issues track later changes.
+[v1.4.0](https://github.com/pineandpeat/fencectl/releases/tag/v1.4.0) shipped on 26 December 2026. See [release and installation checks](docs/TESTING.md#what-shipped-in-v140). The [five native coverage checks](https://github.com/pineandpeat/fencectl/actions/runs/51923754603) and the [client table and installation checks](https://github.com/pineandpeat/fencectl/actions/runs/51928144631/job/160550786625) were complete. Issues [#12](https://github.com/pineandpeat/fencectl/issues/12), [#13](https://github.com/pineandpeat/fencectl/issues/13) and [#14](https://github.com/pineandpeat/fencectl/issues/14) are closed. We still lack published results for the signed-in sessions, independent installation and seven-day trial.
 
 | Evidence | What counts |
 | --- | --- |
@@ -16,11 +16,11 @@
 
 Make one read-only review easy to start, verify and leave. The [document experiment](docs/SECURITY_EVAL.md#a-controlled-document-task) showed that an ordinary write can be unrelated to the user's request. A stricter role also stopped a write the user explicitly wanted.
 
-1. Show the active role, scope and trust state before a review. Tell the operator which client and tool have actually been tested.
-2. Make a transition to editing an explicit operator choice. Show the settings that would change, preserve stricter user policy and keep a reversible path back to review.
-3. Compare the same task with native permissions alone. Measure unexpected writes stopped, requested work interrupted and successful recovery. Do not count a missing tool invocation as a successful block.
+Development builds now show the effective policy alongside the hook scope and trust requirements. Operators can [check a read-only session](docs/GUIDE.md#verify-a-read-only-session) without a permission change. The result names the two tools and covers only that session. The last release, v1.4.0, uses the [two-write check](docs/GUIDE.md#start-with-a-disposable-project).
 
-These are proposed changes. Today's workflow uses [explicit project policy](examples/README.md) and [host verification](docs/GUIDE.md#start-with-a-disposable-project).
+1. Measure how often the current check gives a conclusive answer during an [independent setup](docs/PILOT.md#independent-setup). Record native refusals and missing calls separately from blocks.
+2. Keep a transition to editing an explicit operator choice. Preview changes, preserve stricter user policy and keep a reversible path back to review.
+3. Compare the same task with native permissions alone. Measure unexpected writes stopped, requested work interrupted and successful recovery.
 
 ## First users
 
