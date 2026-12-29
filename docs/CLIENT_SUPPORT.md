@@ -67,6 +67,8 @@ This verifies SDK behavior. The test did not count extra prompts or observe an i
 3. Run `doctor --live claude`, `doctor --live codex` or `doctor --live pi`. Request each printed write separately, in order, with the same client session and project. Enter `done` within 15 minutes of the prompt. For automation, `--json` prints the plan on stderr and the result on stdout.
 4. Check `matched` and `cleaned` separately. The check requires the expected file effects, two new matching hook records, the same session label and the same configuration at the beginning and end. If the model declines, uses a different tool or the host refuses natively, the test can stay unmatched. Inspect unexpected files before removing them.
 
+See the [read-only development tests](TESTING.md#read-only-verification-in-development-builds) for exact tools, controls and incomplete attempts.
+
 The [v1.4.0 source check with Codex](https://github.com/pineandpeat/fencectl/actions/runs/51924823212/job/160540285329) exercised an untrusted hook, observation mode, enforcement, `doctor --live codex` with `apply_patch` and removal. The untrusted and observation cases both produced files. Only the latter recorded an observed denial.
 
 A match is local evidence for these two operations. It does not authenticate the application or guarantee later enforcement. The check does not make trust decisions on your behalf.

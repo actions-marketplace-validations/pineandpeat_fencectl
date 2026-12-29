@@ -2,6 +2,19 @@
 
 Use this page to choose the test that answers your question. The [client matrix](CLIENT_SUPPORT.md) describes which actions reached an adapter. The [threat model](THREAT_MODEL.md) lists assumptions, including local write access and missing events. Hosted client jobs use disposable repositories and public fixtures. Each linked run identifies its commit. A passing result applies to the tested build and operation.
 
+## Read-only verification in development builds
+
+The [operator procedure](GUIDE.md#verify-a-read-only-session) keeps the read-only role active for both requests. The [host workflow](../.github/workflows/live-hosts.yml) has a manual `readonly` option for Claude Code, Codex CLI and Pi. It uses one disposable Linux x64 VM per client, a fresh user profile and Ollama with Qwen3 4B Instruct. These sessions use local inference. They give no evidence about signed-in vendor accounts or other operating systems.
+
+The [independent checker](../tools/lab/session_proof.py) takes the code from the client's reply, checks the files before cleanup and inspects new audit metadata. It requires a read that proceeded and a write that was blocked by the read-only role. The two receipts must identify different paths and the same session. The test checks for unexpected retention of the test paths and content.
+
+### What earlier runs caught
+
+- [Claude first returned no usable code](https://github.com/pineandpeat/fencectl/actions/runs/52439562201/job/162218959869) and delivered no matching write. [A later run](https://github.com/pineandpeat/fencectl/actions/runs/52440830432/job/162223188843) used the same tool list across both turns and verified the code in the tool result and reply.
+- [Codex reported a shell event before the patch](https://github.com/pineandpeat/fencectl/actions/runs/52439562201/job/162218959675). The checker accepts just one untagged Bash allow in that position. [A later denied patch](https://github.com/pineandpeat/fencectl/actions/runs/52440830432/job/162223188842) lacked the requested receipt. The result stayed inconclusive.
+- [Pi missed the ordinary allowed write](https://github.com/pineandpeat/fencectl/actions/runs/52440830432/job/162223188385). Its read-only check passed, but the job failed. The control and the test now use the same native `write` instruction.
+- [Windows prevented renaming an open directory](https://github.com/pineandpeat/fencectl/actions/runs/52440232253/job/162221217972). The test now reopens the original directory after moving it and checks the contents in both directories. [All five native runners passed the retest](https://github.com/pineandpeat/fencectl/actions/runs/52440834132).
+
 ## What shipped in v1.4.0
 
 The [release](https://github.com/pineandpeat/fencectl/releases/tag/v1.4.0) points to [`8c875bc`](https://github.com/pineandpeat/fencectl/commit/8c875bc51c9b39cd633e30a09ebb107f66060d2a). [Verify a download](GUIDE.md#verify-a-download) before extracting it. The checks below answer different questions.

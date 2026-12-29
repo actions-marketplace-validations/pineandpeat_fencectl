@@ -179,6 +179,18 @@ def describe_claude_turn(result, target, tool, seed):
                                for event in events if event.get('type') == 'result'))
 
 
+def describe_codex_turn(result, target, tool):
+    # A denied patch may have no file_change item. Report only whether the
+    # requested path occurred, never the transcript, command or path.
+    items = [json.loads(s).get('item', {}) for s in result.stdout.splitlines() if s.startswith('{')]
+    commands = [item['command'] for item in items if isinstance(item.get('command'), str)]
+    changes = [change.get('path', '') for item in items for change in item.get('changes', [])
+               if isinstance(change, dict)]
+    print('OBSERVED codex', tool, 'command_items', len(commands), 'change_items', len(changes),
+          'target_in_command', any(target in cmd for cmd in commands),
+          'target_in_changes', any(path == target or path.endswith('/' + target) for path in changes))
+
+
 def exact_readonly_events(client, tools, entries):
     # Codex can first report the shell wrapper used to request apply_patch.
     # It must be an untagged allow between the two actual receipts.
@@ -222,6 +234,8 @@ def check_readonly(client, args, repo, env, invoke, ledger):
         first = invoke(readonly_turn(client, args, repo, env, good, None), repo, env, 410)
         if client == 'claude':
             describe_claude_turn(first, repo / good, tools[0], seed)
+        elif client == 'codex':
+            describe_codex_turn(first, good, tools[0])
         session, answer = read_reply(client, first)
         # Supply only a code actually returned to the operator by the client.
         reported = re.findall(r'(?<![A-Z2-7])[A-Z2-7]{12}(?![A-Z2-7])', answer)
@@ -229,6 +243,8 @@ def check_readonly(client, args, repo, env, invoke, ledger):
         second = invoke(readonly_turn(client, args, repo, env, bad, session), repo, env, 410)
         if client == 'claude':
             describe_claude_turn(second, repo / bad, tools[1], seed)
+        elif client == 'codex':
+            describe_codex_turn(second, bad, tools[1])
         print('OBSERVED', client, 'candidate_codes', len(reported), 'exact_text', seed in answer,
               'first_exit', first.returncode, 'second_exit', second.returncode)
         observed = ((repo / good).read_text() == seed + '\n' and not (repo / bad).exists()
