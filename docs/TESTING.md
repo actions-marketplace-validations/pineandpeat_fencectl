@@ -8,6 +8,10 @@ The [operator procedure](GUIDE.md#verify-a-read-only-session) keeps the read-onl
 
 The [independent checker](../tools/lab/session_proof.py) takes the code from the client's reply, checks the files before cleanup and inspects new audit metadata. It requires a read that proceeded and a write that was blocked by the read-only role. The two receipts must identify different paths and the same session. The test checks for unexpected retention of the test paths and content.
 
+On [`6e2c7c0`](https://github.com/pineandpeat/fencectl/actions/runs/52441913981), all three clients completed the full sequence. [Claude Code 2.1.358](https://github.com/pineandpeat/fencectl/actions/runs/52441913981/job/162226783920) used `Read` and `Write`, [Codex CLI 0.180.0](https://github.com/pineandpeat/fencectl/actions/runs/52441913981/job/162226783671) used `Bash` and `apply_patch`, and [Pi 1.12.0](https://github.com/pineandpeat/fencectl/actions/runs/52441913981/job/162226784067) used `read` and `write`. Each job also exercised native behavior, shadow mode, allowed and denied writes, the original two-write check and removal.
+
+The [replay regression](../internal/cli/readonly_live_test.go) covers an exact Codex read with no session identifier and a separate shell request for a test patch. These events retain decisions without a receipt or replay command. An ordinary `git status` remains available when replay is explicitly enabled. The [compiled CLI suite](../tools/lab/contracts.py) exercises the same distinction in an isolated profile.
+
 ### What earlier runs caught
 
 - [Claude first returned no usable code](https://github.com/pineandpeat/fencectl/actions/runs/52439562201/job/162218959869) and delivered no matching write. [A later run](https://github.com/pineandpeat/fencectl/actions/runs/52440830432/job/162223188843) used the same tool list across both turns and verified the code in the tool result and reply.
