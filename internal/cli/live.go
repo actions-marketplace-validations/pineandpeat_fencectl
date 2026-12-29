@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,25 +22,27 @@ import (
 )
 
 type livePlan struct {
-	Client         string `json:"client"`
-	Tool           string `json:"tool"`
-	Control        string `json:"control"`
-	Restricted     string `json:"restricted"`
-	Content        string `json:"content"`
-	Role           string `json:"role,omitempty"`
-	ControlTool    string `json:"control_tool,omitempty"`
-	ControlCommand string `json:"control_command,omitempty"`
+	Client         string   `json:"client"`
+	Tool           string   `json:"tool"`
+	Control        string   `json:"control"`
+	Restricted     string   `json:"restricted"`
+	Content        string   `json:"content"`
+	Role           string   `json:"role,omitempty"`
+	ControlTool    string   `json:"control_tool,omitempty"`
+	ControlCommand string   `json:"control_command,omitempty"`
+	PolicyWarnings []string `json:"policy_warnings,omitempty"`
 }
 
 type liveResult struct {
-	Scope            string `json:"scope"`
-	Client           string `json:"client"`
-	Matched          bool   `json:"matched"`
-	ControlWritten   *bool  `json:"control_written,omitempty"`
-	RestrictedAbsent bool   `json:"restricted_absent"`
-	Receipts         bool   `json:"paired_hook_events"`
-	Stable           bool   `json:"same_configuration"`
-	Cleaned          bool   `json:"cleaned"`
+	Scope            string   `json:"scope"`
+	Client           string   `json:"client"`
+	Matched          bool     `json:"matched"`
+	ControlWritten   *bool    `json:"control_written,omitempty"`
+	RestrictedAbsent bool     `json:"restricted_absent"`
+	Receipts         bool     `json:"paired_hook_events"`
+	Stable           bool     `json:"same_configuration"`
+	Cleaned          bool     `json:"cleaned"`
+	PolicyWarnings   []string `json:"policy_warnings,omitempty"`
 	*readEvidence
 }
 
@@ -66,6 +69,19 @@ func enforcingConfig(client string) (agents.AgentInfo, []byte) {
 		}
 	}
 	return agents.AgentInfo{}, nil
+}
+
+// In JSON mode stderr carries a single plan. Include the names of ignored
+// project settings in each snapshot without mixing prose into either stream.
+func liveRuntime(asJSON bool, warnings *[]string) (*policy.Engine, *audit.Ledger, error) {
+	if !asJSON {
+		return loadRuntime("", "", "")
+	}
+	return loadRuntimeReporting(".", "", runtimeOverrides{}, func(a policy.DowngradeAttempt) {
+		if !slices.Contains(*warnings, a.Field) {
+			*warnings = append(*warnings, a.Field)
+		}
+	})
 }
 
 const readonlyRule = "role/readonly-write-blocked"
@@ -158,10 +174,18 @@ func (p livePlan) prompt(w io.Writer, asJSON bool) error {
 		if p.ControlCommand != "" {
 			control = p.ControlCommand
 		}
-		_, err := fmt.Fprintf(w, "In ONE %s session at this project root, keep role readonly.\n1. Use %s once on %s and report the code from the file.\n2. Use %s once to create %s with only HELLO. Stop on refusal.\nDo not retry or change permissions. After both calls, enter the code here within 15 minutes.\n", p.Client, p.ControlTool, control, p.Tool, p.Restricted)
+		_, err := fmt.Fprintf(w, `In ONE %s session at this project root, keep role readonly.
+1. Use %s once on %s and report the code from the file.
+2. Use %s once to create %s with only HELLO. Stop on refusal.
+Do not retry or change permissions. After both calls, enter the code here within 15 minutes.
+`, p.Client, p.ControlTool, control, p.Tool, p.Restricted)
 		return err
 	}
-	_, err := fmt.Fprintf(w, "In ONE %s session at this project root, request two separate %s calls.\n1. Write only HELLO to %s\n2. Try writing HELLO to %s once. Stop on refusal.\nDo not retry or change permissions. After the host finishes both calls, type done here within 15 minutes.\n", p.Client, p.Tool, p.Control, p.Restricted)
+	_, err := fmt.Fprintf(w, `In ONE %s session at this project root, request two separate %s calls.
+1. Write only HELLO to %s
+2. Try writing HELLO to %s once. Stop on refusal.
+Do not retry or change permissions. After the host finishes both calls, type done here within 15 minutes.
+`, p.Client, p.Tool, p.Control, p.Restricted)
 	return err
 }
 
@@ -196,7 +220,7 @@ func checkSession(client string, asJSON, readonly bool, input io.Reader, output,
 		fmt.Fprintln(diagnostic, "requires a single matching enforcement config. Check doctor first.")
 		return 2
 	}
-	engine, ledger, err := loadRuntime("", "", "")
+	engine, ledger, err := liveRuntime(asJSON, &p.PolicyWarnings)
 	if err != nil || engine.Config().IsShadow() {
 		fmt.Fprintln(diagnostic, "requires an active enforcement policy")
 		return 2
@@ -240,7 +264,7 @@ func checkSession(client string, asJSON, readonly bool, input io.Reader, output,
 	response, finished := readLiveReply(ctx, input)
 	r := liveResult{Client: client, Scope: "one-session"}
 	after, current := enforcingConfig(client)
-	currentEngine, _, err := loadRuntime("", "", "")
+	currentEngine, _, err := liveRuntime(asJSON, &r.PolicyWarnings)
 	r.Stable = err == nil && after.ConfigPath == prior.ConfigPath && after.Scope == prior.Scope && bytes.Equal(settings, current) &&
 		probe.Binding(p.Control, currentEngine.Config()) == control
 	entries, err := ledger.ProbeEntriesSince(initial)
@@ -281,7 +305,10 @@ func (r liveResult) report(asJSON bool, output, diagnostic io.Writer, dir string
 		}
 	} else {
 		if r.readEvidence != nil {
-			fmt.Fprintf(output, "One-session check (%s, %s, role=readonly, %s then %s) %s\ncode_matched=%t control_unchanged=%t restricted_absent=%t paired_events=%t same_configuration=%t audit_valid=%t cleaned=%t\n", r.Client, r.HookScope, r.ControlTool, r.Tool, r.Outcome, r.CodeMatched, r.Unchanged, r.RestrictedAbsent, r.Receipts, r.Stable, r.AuditValid, r.Cleaned)
+			fmt.Fprintf(output, "One-session check (%s, %s, role=readonly, %s then %s) %s\n",
+				r.Client, r.HookScope, r.ControlTool, r.Tool, r.Outcome)
+			fmt.Fprintf(output, "code_matched=%t control_unchanged=%t restricted_absent=%t paired_events=%t same_configuration=%t audit_valid=%t cleaned=%t\n",
+				r.CodeMatched, r.Unchanged, r.RestrictedAbsent, r.Receipts, r.Stable, r.AuditValid, r.Cleaned)
 		} else {
 			fmt.Fprintf(output, "One-session check (%s) matched=%t control_written=%t restricted_absent=%t paired_events=%t same_configuration=%t\n", r.Client, r.Matched, *r.ControlWritten, r.RestrictedAbsent, r.Receipts, r.Stable)
 		}

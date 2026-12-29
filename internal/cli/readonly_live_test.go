@@ -47,6 +47,28 @@ func TestReadonlyLiveKeepsTheRoleAndRequiresFreshEvidence(t *testing.T) {
 	}
 }
 
+func TestReadonlyLiveJSONIncludesWarningsWithoutBreakingThePlan(t *testing.T) {
+	fixture(t)
+	callCLI(t, 0, "", "install", "claude")
+	writeFixture(t, policy.DefaultGlobalPolicyPath(), "role: readonly\n")
+	writeFixture(t, ".fencectl.yaml", "role: coder\n")
+	out, diag := callCLI(t, 1, "cancel\n", "doctor", "--live", "claude", "--readonly", "--json")
+	for _, stream := range []string{diag, out} {
+		var got struct {
+			Role     string   `json:"role"`
+			Warnings []string `json:"policy_warnings"`
+		}
+		if err := json.Unmarshal([]byte(stream), &got); err != nil || got.Role != "readonly" ||
+			len(got.Warnings) != 1 || got.Warnings[0] != "role" {
+			t.Fatalf("expected one JSON object with an effective role and warning, got %q", stream)
+		}
+	}
+	_, diag = callCLI(t, 1, "cancel\n", "doctor", "--live", "claude", "--readonly")
+	if !strings.Contains(diag, "monotonic-policy/role") {
+		t.Fatal("text output lost the policy warning")
+	}
+}
+
 func TestReadonlyLivePreflightDoesNotEnableProtection(t *testing.T) {
 	fixture(t)
 	for _, args := range [][]string{{"--readonly"}, {"--readonly", "--deep"}, {"--live", "other", "--readonly"}, {"--live", "pi", "--readonly", "--verify"}} {

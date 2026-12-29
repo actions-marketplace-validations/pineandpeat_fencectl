@@ -175,12 +175,18 @@ type runtimeOverrides struct {
 }
 
 func loadRuntimeAt(dir, cfgPath string, overrides runtimeOverrides) (*policy.Engine, *audit.Ledger, error) {
+	return loadRuntimeReporting(dir, cfgPath, overrides, func(a policy.DowngradeAttempt) {
+		fmt.Fprintf(os.Stderr, "fencectl warning [monotonic-policy/%s]: %s\n", a.Field, a.Detail)
+	})
+}
+
+func loadRuntimeReporting(dir, cfgPath string, overrides runtimeOverrides, warn func(policy.DowngradeAttempt)) (*policy.Engine, *audit.Ledger, error) {
 	cfg, attempts, err := policy.LoadEffectiveConfigAt(dir, "", cfgPath)
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, a := range attempts {
-		fmt.Fprintf(os.Stderr, "fencectl warning [monotonic-policy/%s]: %s\n", a.Field, a.Detail)
+		warn(a)
 	}
 	if err := cfg.Constrain(overrides.workspace, overrides.profile, overrides.role); err != nil {
 		return nil, nil, err
@@ -253,11 +259,12 @@ Configure and verify hooks
   uninstall <target> [--global] [--dry-run]
   Targets: claude, codex, pi, gemini, antigravity, cursor, git-hook, all
   Git hooks enforce at project scope only. Shadow observes agent events.
-  doctor [--dir path] [--json]                   Inspect configuration and trust requirements
+  doctor [--dir path] [--json]                   Inspect effective policy, hooks and trust requirements
   doctor --deep [--json]                         Inspect selected user configuration files
   doctor --verify [--json]                       Check example hook messages in process (protocol only)
   doctor --live <claude|codex|pi> [--json]        Pair two manual test writes in one session
-  doctor --live <claude|codex|pi> --readonly     Verify a read and a blocked write under role readonly
+  doctor --live <claude|codex|pi> --readonly [--json]
+                                                 Verify a read and a blocked write under role readonly
   hook <agent> [--shadow]                        Handle one tool event received on stdin
 
 Control an operation

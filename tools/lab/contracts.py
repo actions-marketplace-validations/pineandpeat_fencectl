@@ -701,7 +701,7 @@ class Contracts(unittest.TestCase):
 
     def test_help_explains_live_limits(self):
         doc=self.call('help').stdout
-        for field in ('--live','--dry-run','protocol only','process limits only'):
+        for field in ('--live','--readonly [--json]','--dry-run','protocol only','process limits only'):
             self.assertIn(field,doc)
         self.assertIn('Targets: claude, codex, pi, gemini, antigravity, cursor, git-hook, all',doc)
 
@@ -799,6 +799,12 @@ class Contracts(unittest.TestCase):
         self.call('doctor', '--live', 'codex', want=2)
         self.call('doctor', '--live', 'pi', '--readonly', want=2)
         self.call('doctor', '--readonly', want=2)
+        result = self.call('doctor', '--live', 'codex', '--readonly', '--json', stdin='cancel\n', want=1)
+        for stream in (result.stderr, result.stdout):
+            snapshot = json.loads(stream)
+            self.assertEqual(snapshot['role'], 'readonly')
+            self.assertIn('role', snapshot['policy_warnings'])
+        self.assertTrue(json.loads(result.stdout)['cleaned'])
 
     @unittest.skipIf(os.name == 'nt', 'POSIX interrupt delivery')
     def test_readonly_interrupt_cleans_up_without_waiting_for_stdin(self):
