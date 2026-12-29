@@ -916,6 +916,24 @@ class Contracts(unittest.TestCase):
                         doctor.communicate(timeout=5)
                     policy.write_text('role: readonly\n')
 
+    def test_readonly_shell_replay_omits_only_the_fixture(self):
+        (self.project / '.fencectl.yaml').write_text('role: readonly\n')
+        self.env['FENCECTL_AUDIT_COMMANDS'] = 'redacted'
+        directory = 'fencectl-probe-' + 'a' * 32
+        wrapper = ("apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: " + directory +
+                   "/write.txt\n+HELLO\n*** End Patch\nPATCH")
+        commands = ['cat ' + directory + '/read.txt', wrapper, 'git status']
+        for command in commands:
+            payload = {'tool_name': 'Bash', 'tool_input': {'command': command}}
+            reply = self.call('hook', 'codex', stdin=json.dumps(payload), want=None)
+            self.assertIn(reply.returncode, (0, 2))
+        data = (self.home / '.fencectl/audit.jsonl').read_text()
+        rows = [json.loads(line) for line in data.splitlines()]
+        self.assertEqual([r['command'] for r in rows], ['', '', 'git status'])
+        self.assertTrue(all(r['source'] == 'hook:codex:Bash' and not r.get('probe') for r in rows))
+        self.assertNotIn(directory, data)
+        self.call('verify')
+
     def test_live_never_claims_inactive_or_unconfigured_agent(self):
         for args in [('codex',),('misspelled',),('claude','--deep')]:
             self.call('doctor','--live',*args,want=2)

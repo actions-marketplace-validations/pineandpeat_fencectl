@@ -72,6 +72,26 @@ func TestChallengesAreBoundToSessionPathAndPolicy(t *testing.T) {
 	}
 }
 
+func TestPatchWrapperRequiresTheCompleteGeneratedRequest(t *testing.T) {
+	dir := NewDir()
+	request := func(path string) string {
+		return "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: " + path + "\n+HELLO\n*** End Patch\nPATCH"
+	}
+	for _, leaf := range []string{ReadonlyTarget, Control, Restricted} {
+		cmd := request(dir + "/" + leaf)
+		if !IsPatchWrapper(cmd) || !IsPatchWrapper(strings.ReplaceAll(cmd+"\n", "\n", "\r\n")) {
+			t.Fatal("expected complete test wrapper")
+		}
+	}
+	cmd := request(dir + "/" + ReadonlyTarget)
+	for _, other := range []string{"git status", cmd + "\ngit status", request("project/write.txt"),
+		request(dir + "/other.txt"), strings.Replace(cmd, "+HELLO", "+other", 1)} {
+		if IsPatchWrapper(other) {
+			t.Fatal("ordinary command mistaken for a test wrapper")
+		}
+	}
+}
+
 func TestReadonlyPathsHaveNarrowBindings(t *testing.T) {
 	t.Chdir(t.TempDir())
 	dir := NewDir()

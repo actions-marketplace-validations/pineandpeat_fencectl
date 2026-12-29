@@ -137,7 +137,13 @@ func HandleWithState(agent string, r io.Reader, stdout, stderr io.Writer, engine
 			}
 		}
 		tag := probe.Receipt(probePath, sessionID, engine.Config())
-		ledger.WithProbe(tag).Record(stderr, source, dec, 0, nil, disposition)
+		record := dec
+		if dialect == "codex" && toolName == "Bash" && (probePath != "" || probe.IsPatchWrapper(cmdStr)) {
+			// An unpaired test call may have no receipt. Still keep its
+			// command out of replay without altering the client response.
+			record.Command = ""
+		}
+		ledger.WithProbe(tag).Record(stderr, source, record, 0, nil, disposition)
 	}
 
 	return respond(dialect, stdout, stderr, dec, disposition)

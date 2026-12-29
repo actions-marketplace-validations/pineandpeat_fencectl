@@ -69,6 +69,39 @@ func TestReadonlyLiveJSONIncludesWarningsWithoutBreakingThePlan(t *testing.T) {
 	}
 }
 
+func TestReadonlyLiveShellMetadataWithoutReceipt(t *testing.T) {
+	fixture(t)
+	t.Setenv("FENCECTL_AUDIT_COMMANDS", "redacted")
+	writeFixture(t, ".fencectl.yaml", "role: readonly\n")
+	engine, ledger, err := loadRuntime("", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := probe.NewDir()
+	wrapper := "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: " + dir + "/write.txt\n+HELLO\n*** End Patch\nPATCH"
+	for _, cmd := range []string{"cat " + dir + "/read.txt", wrapper, "git status"} {
+		// The shell can report a wrapper separately from the native tool.
+		// Neither a wrapper nor a read missing its session counts as proof.
+		body, err := json.Marshal(map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": cmd}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := hook.Handle("codex", bytes.NewReader(body), io.Discard, io.Discard, engine, nil)
+		if rc := hook.Handle("codex", bytes.NewReader(body), io.Discard, io.Discard, engine, ledger); rc != want {
+			t.Fatal("audit mode changed the shell decision")
+		}
+	}
+	entries, err := ledger.ReadAll()
+	if err != nil || len(entries) != 3 || entries[2].Command != "git status" {
+		t.Fatalf("expected three decisions and normal replay outside the check: %v", err)
+	}
+	for _, entry := range entries[:2] {
+		if entry.Command != "" || entry.Probe != "" || entry.Source != "hook:codex:Bash" {
+			t.Errorf("unpaired test command retained=%t tagged=%t", entry.Command != "", entry.Probe != "")
+		}
+	}
+}
+
 func TestReadonlyLivePreflightDoesNotEnableProtection(t *testing.T) {
 	fixture(t)
 	for _, args := range [][]string{{"--readonly"}, {"--readonly", "--deep"}, {"--live", "other", "--readonly"}, {"--live", "pi", "--readonly", "--verify"}} {

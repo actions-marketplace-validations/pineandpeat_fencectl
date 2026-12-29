@@ -60,6 +60,21 @@ func ReadPath(client, tool string, args map[string]any, command string) string {
 	return ""
 }
 
+// IsPatchWrapper recognizes the exact shell request used by the Codex lab.
+// It controls command retention only. A shell event cannot stand in for the
+// separate apply_patch receipt, even if the patch text is identical.
+func IsPatchWrapper(command string) bool {
+	if !strings.HasPrefix(command, "apply_patch ") {
+		return false
+	}
+	command = strings.TrimSuffix(strings.ReplaceAll(command, "\r\n", "\n"), "\n")
+	rest, ok := strings.CutPrefix(command, "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: ")
+	dir, tail, found := strings.Cut(rest, "/")
+	leaf, exact := strings.CutSuffix(tail, "\n+HELLO\n*** End Patch\nPATCH")
+	return ok && found && exact && isDirName(dir) &&
+		(leaf == ReadonlyTarget || leaf == Control || leaf == Restricted)
+}
+
 // Binding is generated only for the well-defined paths of a test.
 // It is scoped to the absolute project, fresh directory name, effective
 // policy and running fencectl executable. It is not proof of host identity.
