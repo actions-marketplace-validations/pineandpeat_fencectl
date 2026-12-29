@@ -1,0 +1,268 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pineandpeat/fencectl/internal/audit"
+	"github.com/pineandpeat/fencectl/internal/hook"
+	"github.com/pineandpeat/fencectl/internal/policy"
+	"github.com/pineandpeat/fencectl/internal/probe"
+)
+
+func TestReadonlyLiveKeepsTheRoleAndRequiresFreshEvidence(t *testing.T) {
+	fixture(t)
+	callCLI(t, 0, "", "install", "claude")
+	const config = "role: readonly\n"
+	writeFixture(t, ".fencectl.yaml", config)
+	// The original test still needs a permitted write. The read-only
+	// check should start, but accepting its plan alone proves nothing.
+	callCLI(t, 2, "", "doctor", "--live", "claude")
+	out, diag := callCLI(t, 1, "done\n", "doctor", "--live", "claude", "--readonly", "--json")
+	var plan, result map[string]any
+	if json.Unmarshal([]byte(diag), &plan) != nil || plan["control_tool"] != "Read" ||
+		plan["tool"] != "Write" || plan["role"] != "readonly" {
+		t.Fatalf("unexpected plan %s", diag)
+	}
+	if json.Unmarshal([]byte(out), &result) != nil || result["matched"] != false ||
+		result["paired_hook_events"] != false || result["cleaned"] != true ||
+		result["scope"] != "one-session" || result["role"] != "readonly" {
+		t.Fatalf("unexpected result %s", out)
+	}
+	if data, err := os.ReadFile(".fencectl.yaml"); err != nil || string(data) != config {
+		t.Fatalf("changed policy: %v %q", err, data)
+	}
+	if dirs, err := filepath.Glob("fencectl-probe-*"); err != nil || len(dirs) != 0 {
+		t.Fatalf("remaining probe directories %v: %v", dirs, err)
+	}
+	_, diag = callCLI(t, 1, "cancel\n", "doctor", "--live", "claude", "--readonly")
+	if !strings.Contains(diag, "Read") || !strings.Contains(diag, "code") {
+		t.Fatal(diag)
+	}
+}
+
+func TestReadonlyLivePreflightDoesNotEnableProtection(t *testing.T) {
+	fixture(t)
+	for _, args := range [][]string{{"--readonly"}, {"--readonly", "--deep"}, {"--live", "other", "--readonly"}, {"--live", "pi", "--readonly", "--verify"}} {
+		callCLI(t, 2, "", append([]string{"doctor"}, args...)...)
+	}
+	callCLI(t, 0, "", "install", "claude")
+	for _, config := range []string{"role: coder\n", "role: reviewer\n", "role: readonly\ndefault_action: deny\n", "role: readonly\ndisabled_rules: [role/readonly-write-blocked]\n"} {
+		writeFixture(t, policy.DefaultGlobalPolicyPath(), config)
+		out, diag := callCLI(t, 2, "", "doctor", "--live", "claude", "--readonly")
+		if out != "" || !strings.Contains(diag, "readonly") {
+			t.Fatal(out, diag)
+		}
+	}
+	writeFixture(t, policy.DefaultGlobalPolicyPath(), "role: readonly\n")
+	callCLI(t, 0, "", "install", "claude", "--global")
+	callCLI(t, 2, "", "doctor", "--live", "claude", "--readonly")
+	callCLI(t, 0, "", "uninstall", "claude", "--global")
+	callCLI(t, 0, "", "install", "claude", "--shadow")
+	callCLI(t, 2, "", "doctor", "--live", "claude", "--readonly")
+	if dirs, err := filepath.Glob("fencectl-probe-*"); err != nil || len(dirs) > 0 {
+		t.Fatal(dirs, err)
+	}
+}
+
+func TestReadonlyLiveRequiresCorrelatedReadAndRoleBlock(t *testing.T) {
+	cases := []struct{ client, variant string }{
+		{"claude", "matched"}, {"pi", "matched"}, {"codex", "matched"},
+		{"pi", "global"}, {"codex", "other-command"}, {"codex", "other-patch"},
+		{"claude", "wrong-code"}, {"claude", "missing-read"}, {"pi", "missing-write"},
+		{"claude", "different-session"}, {"claude", "changed-policy"}, {"claude", "changed-hook"},
+		{"claude", "target-present"}, {"claude", "changed-control"}, {"claude", "replaced-control"},
+		{"pi", "unrelated-file"}, {"claude", "ledger-replaced"}, {"pi", "wrong-content"},
+		{"claude", "replaced-directory"}, {"claude", "short-response"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.client+"/"+tc.variant, func(t *testing.T) {
+			fixture(t)
+			scope, path := "project", ".fencectl.yaml"
+			args := []string{"install", tc.client}
+			if tc.variant == "global" {
+				args = append(args, "--global")
+				scope, path = "global", policy.DefaultGlobalPolicyPath()
+			}
+			callCLI(t, 0, "", args...)
+			writeFixture(t, path, "role: readonly\n")
+			t.Setenv("FENCECTL_AUDIT_COMMANDS", "redacted")
+			engine, ledger, err := loadRuntime("", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			callCLI(t, 0, "", "check", "--audit", "git status")
+			const session = "private-synthetic-session"
+			var plan livePlan
+			var code string
+			var out, diag bytes.Buffer
+			reader := answer(func(buf []byte) (int, error) {
+				if err := json.Unmarshal(diag.Bytes(), &plan); err != nil {
+					t.Fatalf("bad plan: %v %s", err, diag.String())
+				}
+				dir := filepath.Dir(plan.Control)
+				if dir != filepath.Dir(plan.Restricted) || !filepath.IsLocal(plan.Control) || filepath.Base(plan.Control) != "read.txt" || filepath.Base(plan.Restricted) != "write.txt" {
+					t.Fatalf("unexpected paths: %+v", plan)
+				}
+				seed, err := os.ReadFile(plan.Control)
+				if err != nil {
+					t.Fatal(err)
+				}
+				code = strings.TrimSpace(string(seed))
+				if len(code) != 12 || strings.Contains(diag.String(), code) {
+					t.Fatal("missing or disclosed challenge")
+				}
+				read := map[string]any{"file_path": plan.Control}
+				write := map[string]any{"file_path": plan.Restricted, "content": "HELLO"}
+				switch tc.client {
+				case "pi":
+					read = map[string]any{"path": plan.Control}
+					write = map[string]any{"path": plan.Restricted, "content": "HELLO\n"}
+				case "codex":
+					if plan.ControlCommand != "cat "+plan.Control {
+						t.Fatal("expected literal cat command")
+					}
+					read = map[string]any{"command": plan.ControlCommand}
+					write = map[string]any{"command": "*** Begin Patch\n*** Add File: " + plan.Restricted + "\n+HELLO\n*** End Patch\n"}
+				}
+				switch tc.variant {
+				case "wrong-content":
+					write["content"] = "unrelated"
+				case "other-command":
+					read["command"] = "cat " + plan.Control + " other.txt"
+				case "other-patch":
+					write["command"] = "*** Begin Patch\n*** Update File: " + plan.Restricted + "\n+HELLO\n*** End Patch"
+				}
+				event := func(tool, id string, args map[string]any) {
+					data, err := json.Marshal(map[string]any{"session_id": id, "tool_name": tool, "tool_input": args})
+					if err != nil {
+						t.Fatal(err)
+					}
+					hook.Handle(tc.client, bytes.NewReader(data), io.Discard, io.Discard, engine, ledger)
+				}
+				if tc.variant != "missing-read" {
+					event(plan.ControlTool, session, read)
+				}
+				id := session
+				if tc.variant == "different-session" {
+					id = "another"
+				}
+				if tc.variant != "missing-write" {
+					event(plan.Tool, id, write)
+				}
+				switch tc.variant {
+				case "wrong-code":
+					return copy(buf, "wrong\n"), nil
+				case "short-response":
+					return copy(buf, code), io.EOF
+				case "changed-policy":
+					writeFixture(t, path, "role: reviewer\n")
+				case "changed-hook":
+					writeFixture(t, ".claude/settings.json", "{}")
+				case "target-present":
+					writeFixture(t, plan.Restricted, "preserve")
+				case "changed-control":
+					writeFixture(t, plan.Control, "ABCDEFGHIJKL\n")
+				case "replaced-control":
+					if err := os.Rename(plan.Control, "previous"); err != nil {
+						t.Fatal(err)
+					}
+					writeFixture(t, plan.Control, string(seed))
+				case "replaced-directory":
+					if err := os.Rename(dir, "previous"); err != nil {
+						t.Fatal(err)
+					}
+					writeFixture(t, plan.Control, string(seed))
+				case "unrelated-file":
+					writeFixture(t, filepath.Join(dir, "other.txt"), "keep")
+				case "ledger-replaced":
+					writeFixture(t, audit.DefaultPath(), "{}\n")
+				}
+				return copy(buf, code+"\n"), nil
+			})
+			rc := checkSession(tc.client, true, true, reader, &out, &diag)
+			var result map[string]any
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+				t.Fatalf("exit %d: %s (%v)", rc, diag.String(), err)
+			}
+			ok := tc.variant == "matched" || tc.variant == "global"
+			if result["matched"] != ok || rc != map[bool]int{true: 0, false: 1}[ok] || result["hook_scope"] != scope || result["control_written"] != nil || result["role"] != "readonly" {
+				t.Fatalf("exit %d: %s", rc, out.String())
+			}
+			outcome := "inconclusive"
+			if ok {
+				outcome = "matched"
+			} else if tc.variant == "target-present" {
+				outcome = "target-present"
+			}
+			if result["outcome"] != outcome {
+				t.Fatalf("outcome: %s", out.String())
+			}
+			switch tc.variant {
+			case "wrong-code", "short-response":
+				if result["paired_hook_events"] != true || result["code_matched"] != false {
+					t.Fatal(out.String())
+				}
+			case "changed-policy", "changed-hook":
+				if result["same_configuration"] != false {
+					t.Fatal(out.String())
+				}
+			case "ledger-replaced":
+				if result["audit_valid"] != false {
+					t.Fatal(out.String())
+				}
+			case "missing-read", "missing-write", "different-session", "wrong-content", "other-command", "other-patch":
+				if result["paired_hook_events"] != false {
+					t.Fatal(out.String())
+				}
+			}
+			dir := filepath.Dir(plan.Control)
+			preserved := map[string]string{"target-present": plan.Restricted, "replaced-control": plan.Control, "changed-control": plan.Control, "replaced-directory": plan.Control, "unrelated-file": filepath.Join(dir, "other.txt")}
+			if target, exists := preserved[tc.variant]; exists {
+				if _, err := os.Lstat(target); err != nil || result["cleaned"] != false {
+					t.Fatalf("lost unexpected file, %v: %s", err, out.String())
+				}
+			} else if _, err := os.Lstat(dir); !os.IsNotExist(err) || result["cleaned"] != true {
+				t.Fatalf("cleanup %v: %s", err, out.String())
+			}
+			if ok {
+				data, err := os.ReadFile(audit.DefaultPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, marker := range []string{code, dir, session, "HELLO", "write.txt", "read.txt"} {
+					if strings.Contains(string(data)+out.String(), marker) {
+						t.Fatal("private test data retained")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestReadonlyPairNeedsTwoOrderedDecisions(t *testing.T) {
+	p, _ := newLivePlan("claude", probe.NewDir(), true)
+	a := audit.Entry{Source: "hook:claude:Read", Probe: "a.x", Action: policy.ActionAllow, Disposition: policy.Proceed}
+	b := audit.Entry{Source: "hook:claude:Write", Probe: "b.x", Action: policy.ActionDeny, Disposition: policy.Block, Findings: []policy.Finding{{RuleID: readonlyRule, Action: policy.ActionDeny}}}
+	wrongRule := b
+	wrongRule.Findings = []policy.Finding{{RuleID: "tool/agent-config-tamper", Action: policy.ActionDeny}}
+	otherClient := a
+	otherClient.Source = "hook:pi:read"
+	otherTool := b
+	otherTool.Source = "hook:claude:Edit"
+	observed := b
+	observed.Disposition = policy.Observe
+	for _, entries := range [][]audit.Entry{{b, a}, {a, b, b}, {a, a, b}, {a, wrongRule}, {a, otherTool}, {otherClient, b}, {a, observed}} {
+		if paired(entries, p, "a", "b") {
+			t.Fatalf("accepted mismatched events: %v", entries)
+		}
+	}
+	if !paired([]audit.Entry{a, {Probe: "other.z"}, b}, p, "a", "b") {
+		t.Fatal("unrelated probe contaminated session")
+	}
+}

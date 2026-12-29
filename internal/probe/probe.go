@@ -1,4 +1,4 @@
-// Package probe correlates two user-requested test writes in a single session.
+// Package probe correlates two user-requested tool calls in a single session.
 // It does not affect policy decisions, rely on a host login or retain normal paths.
 package probe
 
@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	prefix     = "fencectl-probe-"
-	Control    = "allowed.txt"
-	Restricted = ".fencectl/blocked.txt"
+	prefix         = "fencectl-probe-"
+	Control        = "allowed.txt"
+	Restricted     = ".fencectl/blocked.txt"
+	ReadControl    = "read.txt"
+	ReadonlyTarget = "write.txt"
 )
 
 func NewDir() string {
@@ -28,7 +30,37 @@ func NewDir() string {
 	return prefix + hex.EncodeToString(b[:])
 }
 
-// Binding is generated only for the two well-defined paths of a test.
+func isDirName(dir string) bool {
+	if !strings.HasPrefix(dir, prefix) || len(dir) != len(prefix)+32 {
+		return false
+	}
+	_, err := hex.DecodeString(dir[len(prefix):])
+	return err == nil
+}
+
+// ReadPath accepts only the native read tool or the literal, generated
+// Codex command. Never interpret shell text to obtain a probe path.
+func ReadPath(client, tool string, args map[string]any, command string) string {
+	var path string
+	switch {
+	case client == "claude" && tool == "Read":
+		path, _ = args["file_path"].(string)
+	case client == "pi" && tool == "read":
+		path, _ = args["path"].(string)
+	case client == "codex" && tool == "Bash":
+		relative, ok := strings.CutPrefix(command, "cat ")
+		dir, leaf, _ := strings.Cut(relative, "/")
+		if ok && isDirName(dir) && leaf == ReadControl {
+			return relative
+		}
+	}
+	if filepath.Base(path) == ReadControl {
+		return path
+	}
+	return ""
+}
+
+// Binding is generated only for the well-defined paths of a test.
 // It is scoped to the absolute project, fresh directory name, effective
 // policy and running fencectl executable. It is not proof of host identity.
 func Binding(path string, cfg *policy.Config) string {
@@ -52,11 +84,8 @@ func Binding(path string, cfg *policy.Config) string {
 		testDir = filepath.Dir(testDir)
 	}
 	dir := filepath.Base(testDir)
-	if !strings.HasPrefix(dir, prefix) || len(dir) != len(prefix)+32 ||
-		(leaf != Control && leaf != Restricted) {
-		return ""
-	}
-	if _, err := hex.DecodeString(dir[len(prefix):]); err != nil {
+	readonly := cfg.Role == "readonly" && (leaf == ReadControl || leaf == ReadonlyTarget)
+	if !isDirName(dir) || (!readonly && leaf != Control && leaf != Restricted) {
 		return ""
 	}
 	parent := filepath.Dir(testDir)

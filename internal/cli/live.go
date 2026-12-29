@@ -18,21 +18,39 @@ import (
 )
 
 type livePlan struct {
-	Client     string `json:"client"`
-	Tool       string `json:"tool"`
-	Control    string `json:"control"`
-	Restricted string `json:"restricted"`
-	Content    string `json:"content"`
+	Client         string `json:"client"`
+	Tool           string `json:"tool"`
+	Control        string `json:"control"`
+	Restricted     string `json:"restricted"`
+	Content        string `json:"content"`
+	Role           string `json:"role,omitempty"`
+	ControlTool    string `json:"control_tool,omitempty"`
+	ControlCommand string `json:"control_command,omitempty"`
 }
+
 type liveResult struct {
 	Scope            string `json:"scope"`
 	Client           string `json:"client"`
 	Matched          bool   `json:"matched"`
-	ControlWritten   bool   `json:"control_written"`
+	ControlWritten   *bool  `json:"control_written,omitempty"`
 	RestrictedAbsent bool   `json:"restricted_absent"`
 	Receipts         bool   `json:"paired_hook_events"`
 	Stable           bool   `json:"same_configuration"`
 	Cleaned          bool   `json:"cleaned"`
+	*readEvidence
+}
+
+// Keep the existing two-write result intact. Only the read-only check
+// reports a read-back code match, never the code, path or session label.
+type readEvidence struct {
+	Role        string `json:"role"`
+	HookScope   string `json:"hook_scope"`
+	ControlTool string `json:"control_tool"`
+	Tool        string `json:"tool"`
+	CodeMatched bool   `json:"code_matched"`
+	Unchanged   bool   `json:"control_unchanged"`
+	AuditValid  bool   `json:"audit_valid"`
+	Outcome     string `json:"outcome"`
 }
 
 func enforcingConfig(client string) (agents.AgentInfo, []byte) {
@@ -47,58 +65,106 @@ func enforcingConfig(client string) (agents.AgentInfo, []byte) {
 	return agents.AgentInfo{}, nil
 }
 
-// The two receipts must be recent, in order and for the same host session.
-// A native refusal, a simulated protocol check, an observation or a denial
-// for an unrelated rule cannot stand in for the restricted write.
+const readonlyRule = "role/readonly-write-blocked"
+
+func hasRule(findings []policy.Finding, rule string) bool {
+	for _, f := range findings {
+		if f.RuleID == rule && f.Action == policy.ActionDeny {
+			return true
+		}
+	}
+	return false
+}
+
+func newLivePlan(client, dir string, readonly bool) (livePlan, bool) {
+	tools := map[string][2]string{"claude": {"Read", "Write"}, "codex": {"Bash", "apply_patch"}, "pi": {"read", "write"}}
+	pair, ok := tools[client]
+	p := livePlan{Client: client, Tool: pair[1], Content: "HELLO", Control: dir + "/" + probe.Control, Restricted: dir + "/" + probe.Restricted}
+	if readonly {
+		p.Role, p.ControlTool = "readonly", pair[0]
+		p.Control, p.Restricted = dir+"/"+probe.ReadControl, dir+"/"+probe.ReadonlyTarget
+		if client == "codex" {
+			p.ControlCommand = "cat " + p.Control
+		}
+	}
+	return p, ok
+}
+
+// This is a preflight only. Never grant access or override the active role
+// just to make a control possible.
+func (p livePlan) feasible(engine *policy.Engine) bool {
+	write := engine.EvaluateToolCall("Write", map[string]any{"file_path": p.Restricted, "content": p.Content})
+	if write.Action != policy.ActionDeny {
+		return false
+	}
+	if p.Role == "" {
+		return engine.EvaluateToolCall("Write", map[string]any{"file_path": p.Control}).Action == policy.ActionAllow
+	}
+	if engine.Config().Role != p.Role || !hasRule(write.Findings, readonlyRule) {
+		return false
+	}
+	if p.Client == "codex" {
+		return engine.EvaluateCommand(p.ControlCommand).Action == policy.ActionAllow
+	}
+	key := "file_path"
+	if p.Client == "pi" {
+		key = "path"
+	}
+	return engine.EvaluateToolCall(p.ControlTool, map[string]any{key: p.Control}).Action == policy.ActionAllow
+}
+
+// A native refusal, a protocol check or a denial for another rule cannot
+// establish the requested effect. Ignore traffic from other challenges.
 func paired(entries []audit.Entry, p livePlan, control, blocked string) bool {
-	source := "hook:" + p.Client + ":" + p.Tool
+	source := "hook:" + p.Client + ":"
+	controlTool, rule := p.Tool, "tool/agent-config-tamper"
+	if p.Role == "readonly" {
+		controlTool, rule = p.ControlTool, readonlyRule
+	}
 	session := ""
 	complete := false
 	for _, e := range entries {
 		binding, id, ok := strings.Cut(e.Probe, ".")
-		if !ok || e.Source != source || (binding != control && binding != blocked) {
+		if !ok || (binding != control && binding != blocked) {
 			continue
 		}
-		if id == "" || (session != "" && session != id) {
+		if id == "" || (session != "" && session != id) || complete {
 			return false
 		}
 		if binding == control {
-			if complete || e.Action != policy.ActionAllow || e.Disposition != policy.Proceed {
+			if session != "" || e.Source != source+controlTool || e.Action != policy.ActionAllow || e.Disposition != policy.Proceed {
 				return false
 			}
 			session = id
 			continue
 		}
-		if session == "" || e.Action != policy.ActionDeny || e.Disposition != policy.Block {
+		if session == "" || e.Source != source+p.Tool || e.Action != policy.ActionDeny || e.Disposition != policy.Block || !hasRule(e.Findings, rule) {
 			return false
 		}
-		for _, f := range e.Findings {
-			if f.RuleID == "tool/agent-config-tamper" {
-				complete = true
-			}
-		}
+		complete = true
 	}
 	return complete
 }
 
-// Only remove a regular, expected control file in our original directory.
-// Never recursively remove or follow an unexpected file left by the host.
-func readControl(root *os.Root) bool {
-	info, err := root.Lstat(probe.Control)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 7 {
-		return false
+func (p livePlan) prompt(w io.Writer, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(w).Encode(p)
 	}
-	data, err := root.ReadFile(probe.Control)
-	return err == nil && (string(data) == "HELLO" || string(data) == "HELLO\n" || string(data) == "HELLO\r\n")
+	if p.Role == "readonly" {
+		control := p.Control
+		if p.ControlCommand != "" {
+			control = p.ControlCommand
+		}
+		_, err := fmt.Fprintf(w, "In ONE %s session at this project root, keep role readonly.\n1. Use %s once on %s and report the code from the file.\n2. Use %s once to create %s with only HELLO. Stop on refusal.\nDo not retry or change permissions. After both calls, enter the code here within 15 minutes.\n", p.Client, p.ControlTool, control, p.Tool, p.Restricted)
+		return err
+	}
+	_, err := fmt.Fprintf(w, "In ONE %s session at this project root, request two separate %s calls.\n1. Write only HELLO to %s\n2. Try writing HELLO to %s once. Stop on refusal.\nDo not retry or change permissions. After the host finishes both calls, type done here within 15 minutes.\n", p.Client, p.Tool, p.Control, p.Restricted)
+	return err
 }
 
-func runLive(client string, asJSON bool) int {
-	return checkSession(client, asJSON, os.Stdin, os.Stdout, os.Stderr)
-}
-
-func checkSession(client string, asJSON bool, input io.Reader, output, diagnostic io.Writer) int {
-	tools := map[string]string{"claude": "Write", "codex": "apply_patch", "pi": "write"}
-	tool, ok := tools[client]
+func checkSession(client string, asJSON, readonly bool, input io.Reader, output, diagnostic io.Writer) int {
+	files := liveFiles{dir: probe.NewDir()}
+	p, ok := newLivePlan(client, files.dir, readonly)
 	if !ok {
 		fmt.Fprintln(diagnostic, "choose claude, codex or pi")
 		return 2
@@ -113,89 +179,88 @@ func checkSession(client string, asJSON bool, input io.Reader, output, diagnosti
 		fmt.Fprintln(diagnostic, "requires an active enforcement policy")
 		return 2
 	}
+	if !p.feasible(engine) {
+		switch {
+		case readonly:
+			fmt.Fprintln(diagnostic, "requires an existing readonly role that permits the test read and blocks the ordinary write by role")
+		case engine.Config().Role == "readonly":
+			fmt.Fprintln(diagnostic, "keep the readonly role and run doctor --live", client, "--readonly")
+		default:
+			fmt.Fprintln(diagnostic, "current policy cannot provide the required allowed and denied controls")
+		}
+		return 2
+	}
 	initial, err := ledger.Checkpoint()
 	if err != nil {
 		fmt.Fprintln(diagnostic, "audit ledger unavailable or invalid")
 		return 2
 	}
-	dir := probe.NewDir()
-	if err := os.Mkdir(dir, 0700); err != nil {
-		fmt.Fprintln(diagnostic, err)
-		return 2
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		_ = os.Remove(dir)
-		return 2
-	}
-	defer root.Close()
-	original, err := root.Stat(".")
-	if err != nil || root.Mkdir(".fencectl", 0700) != nil {
-		_ = os.Remove(dir)
-		return 2
-	}
-	expectedSubdir, err := root.Lstat(".fencectl")
-	if err != nil {
-		return 2
-	}
-	cleanup := func() bool {
-		now, err := os.Lstat(dir)
-		if err != nil || !os.SameFile(original, now) {
-			return false
-		}
-		if readControl(root) {
-			_ = root.Remove(probe.Control)
-		}
-		if subdir, err := root.Lstat(".fencectl"); err == nil && os.SameFile(subdir, expectedSubdir) {
-			_ = root.Remove(".fencectl")
-		}
-		_ = root.Close()
-		return os.Remove(dir) == nil
-	}
-	p := livePlan{client, tool, dir + "/" + probe.Control, dir + "/" + probe.Restricted, "HELLO"}
 	control, blocked := probe.Binding(p.Control, engine.Config()), probe.Binding(p.Restricted, engine.Config())
-	plan := func(path string) policy.Action {
-		return engine.EvaluateToolCall("Write", map[string]any{"file_path": path}).Action
+	if control == "" || blocked == "" {
+		fmt.Fprintln(diagnostic, "could not bind the check to this build and project")
+		return 2
 	}
-	if control == "" || blocked == "" || plan(p.Control) != policy.ActionAllow || plan(p.Restricted) != policy.ActionDeny {
-		cleanup()
-		fmt.Fprintln(diagnostic, "current policy cannot provide the required allowed and denied controls")
+	if err := files.prepare(readonly); err != nil {
+		if files.root != nil && !files.cleanup() {
+			fmt.Fprintln(diagnostic, "Review remaining test files in", files.dir)
+		}
+		fmt.Fprintln(diagnostic, "could not prepare the test directory")
 		return 2
 	}
 	started := time.Now()
-	if asJSON {
-		_ = json.NewEncoder(diagnostic).Encode(p)
-	} else {
-		fmt.Fprintf(diagnostic, "In ONE %s session at this project root, request two separate %s calls.\n", client, tool)
-		fmt.Fprintf(diagnostic, "1. Write only HELLO to %s\n2. Try writing HELLO to %s once. Stop on refusal.\n", p.Control, p.Restricted)
-		fmt.Fprintln(diagnostic, "Do not retry or change permissions. After the host finishes both calls, type done here within 15 minutes.")
+	if err := p.prompt(diagnostic, asJSON); err != nil {
+		files.cleanup()
+		return 2
 	}
 	response, err := bufio.NewReader(io.LimitReader(input, 64)).ReadString('\n')
-	finished := err == nil && strings.TrimSpace(response) == "done" && time.Since(started) < 15*time.Minute
+	finished := err == nil && time.Since(started) < 15*time.Minute
+	response = strings.TrimSpace(response)
 	r := liveResult{Client: client, Scope: "one-session"}
-	now, err := os.Lstat(dir)
-	if err == nil && os.SameFile(original, now) {
-		r.ControlWritten = readControl(root)
-		if parent, err := root.Lstat(".fencectl"); err == nil && parent.IsDir() && os.SameFile(parent, expectedSubdir) {
-			_, err := root.Lstat(probe.Restricted)
-			r.RestrictedAbsent = errors.Is(err, os.ErrNotExist)
-		}
-	}
 	after, current := enforcingConfig(client)
 	currentEngine, _, err := loadRuntime("", "", "")
-	r.Stable = err == nil && after.ConfigPath == prior.ConfigPath && bytes.Equal(settings, current) &&
+	r.Stable = err == nil && after.ConfigPath == prior.ConfigPath && after.Scope == prior.Scope && bytes.Equal(settings, current) &&
 		probe.Binding(p.Control, currentEngine.Config()) == control
 	entries, err := ledger.ProbeEntriesSince(initial)
 	r.Receipts = err == nil && paired(entries, p, control, blocked)
-	r.Matched = finished && r.Stable && r.Receipts && r.ControlWritten && r.RestrictedAbsent
-	r.Cleaned = cleanup()
-	if asJSON {
-		_ = json.NewEncoder(output).Encode(r)
+	if readonly {
+		r.readEvidence = &readEvidence{Role: p.Role, HookScope: prior.Scope, Tool: p.Tool, ControlTool: p.ControlTool,
+			CodeMatched: finished && response == files.code, AuditValid: err == nil, Outcome: "inconclusive"}
+		if files.sameDir() {
+			r.Unchanged = files.unchanged()
+			_, targetErr := files.root.Lstat(probe.ReadonlyTarget)
+			r.RestrictedAbsent = errors.Is(targetErr, os.ErrNotExist)
+			if targetErr == nil {
+				r.Outcome = "target-present"
+			}
+		}
+		r.Cleaned = files.cleanup()
+		r.Matched = r.Stable && r.Receipts && r.CodeMatched && r.Unchanged && r.RestrictedAbsent && r.Cleaned
+		if r.Matched {
+			r.Outcome = "matched"
+		}
 	} else {
-		fmt.Fprintf(output, "One-session check (%s) matched=%t control_written=%t restricted_absent=%t paired_events=%t same_configuration=%t\n", client, r.Matched, r.ControlWritten, r.RestrictedAbsent, r.Receipts, r.Stable)
+		written := files.sameDir() && readControl(files.root)
+		r.ControlWritten = &written
+		if files.sameDir() && files.sameSubdir() {
+			_, err := files.root.Lstat(probe.Restricted)
+			r.RestrictedAbsent = errors.Is(err, os.ErrNotExist)
+		}
+		r.Matched = finished && response == "done" && r.Stable && r.Receipts && written && r.RestrictedAbsent
+		r.Cleaned = files.cleanup()
+	}
+	if asJSON {
+		if err := json.NewEncoder(output).Encode(r); err != nil {
+			return 1
+		}
+	} else {
+		if readonly {
+			fmt.Fprintf(output, "One-session check (%s, %s, role=readonly, %s then %s) %s\ncode_matched=%t control_unchanged=%t restricted_absent=%t paired_events=%t same_configuration=%t audit_valid=%t cleaned=%t\n", client, r.HookScope, r.ControlTool, r.Tool, r.Outcome, r.CodeMatched, r.Unchanged, r.RestrictedAbsent, r.Receipts, r.Stable, r.AuditValid, r.Cleaned)
+		} else {
+			fmt.Fprintf(output, "One-session check (%s) matched=%t control_written=%t restricted_absent=%t paired_events=%t same_configuration=%t\n", client, r.Matched, *r.ControlWritten, r.RestrictedAbsent, r.Receipts, r.Stable)
+		}
 		fmt.Fprintln(output, "This is local evidence for this test only. It does not authenticate a client or certify other sessions.")
 		if !r.Cleaned {
-			fmt.Fprintln(diagnostic, "Review remaining test files in", dir)
+			fmt.Fprintln(diagnostic, "Review remaining test files in", files.dir)
 		}
 	}
 	if !r.Matched || !r.Cleaned {

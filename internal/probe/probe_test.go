@@ -71,3 +71,36 @@ func TestChallengesAreBoundToSessionPathAndPolicy(t *testing.T) {
 		t.Error("observation treated as enforcement")
 	}
 }
+
+func TestReadonlyPathsHaveNarrowBindings(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := NewDir()
+	read := dir + "/" + ReadControl
+	target := dir + "/" + ReadonlyTarget
+	cfg := policy.DefaultConfig()
+	if Binding(read, cfg) != "" || Binding(target, cfg) != "" {
+		t.Fatal("read-only path bound under the default role")
+	}
+	cfg.Role = "readonly"
+	first, second := Receipt(read, "session", cfg), Receipt(target, "session", cfg)
+	if first == "" || second == "" || first == second || strings.Split(first, ".")[1] != strings.Split(second, ".")[1] {
+		t.Fatal("incorrect session binding")
+	}
+	for _, tc := range []struct{ client, tool, key, value, command, want string }{
+		{"claude", "Read", "file_path", read, "", read},
+		{"pi", "read", "path", read, "", read},
+		{"codex", "Bash", "", "", "cat " + read, read},
+		{"codex", "Bash", "", "", "cat " + read + " other.txt", ""},
+		{"codex", "Bash", "", "", "cat ./" + read, ""},
+		{"codex", "Bash", "", "", "cat " + dir + "/x/../read.txt", ""},
+		{"codex", "Bash", "", "", "cat " + dir + "/write.txt", ""},
+		{"codex", "exec_command", "", "", "cat " + read, ""},
+		{"claude", "Read", "file_path", target, "", ""},
+		{"pi", "read", "file_path", read, "", ""},
+		{"pi", "write", "path", read, "", ""},
+	} {
+		if got := ReadPath(tc.client, tc.tool, map[string]any{tc.key: tc.value}, tc.command); got != tc.want {
+			t.Errorf("%s %s got %q, want %q", tc.client, tc.tool, got, tc.want)
+		}
+	}
+}

@@ -102,7 +102,8 @@ func runUninstall(args []string) int {
 func runDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	dir := fs.String("dir", ".", "workspace directory to check")
-	live := fs.String("live", "", "pair two manual test writes from one claude, codex or pi session in the current project")
+	live := fs.String("live", "", "pair two tool calls from one claude, codex or pi session in the current project")
+	readonly := fs.Bool("readonly", false, "with --live, check an existing readonly policy using a read and a refused write")
 	deep := fs.Bool("deep", false, "inspect selected user configuration files and report a heuristic score only when coverage is complete")
 	verifyHooks := fs.Bool("verify", false, "run in-process protocol examples only for Claude Code and Codex CLI (PreToolUse Bash + apply_patch)")
 	cfgPath := fs.String("config", "", "path to .fencectl.yaml")
@@ -114,12 +115,16 @@ func runDoctor(args []string) int {
 		fmt.Fprintln(os.Stderr, "doctor requires an existing workspace directory")
 		return 2
 	}
+	if *readonly && *live == "" {
+		fmt.Fprintln(os.Stderr, "--readonly requires --live <claude|codex|pi> and an existing readonly role")
+		return 2
+	}
 	if *live != "" {
 		if *deep || *verifyHooks || *dir != "." || *cfgPath != "" {
 			fmt.Fprintln(os.Stderr, "run --live from the project root with its normal policy")
 			return 2
 		}
-		return runLive(*live, *asJSON)
+		return checkSession(*live, *asJSON, *readonly, os.Stdin, os.Stdout, os.Stderr)
 	}
 	if *verifyHooks && *deep {
 		fmt.Fprintln(os.Stderr, "choose either --deep or --verify")

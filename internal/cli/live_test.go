@@ -132,7 +132,7 @@ func TestLiveSessionRequiresAgreementBetweenFilesAndReceipts(t *testing.T) {
 				}
 				return copy(buf, "done\n"), nil
 			})
-			code := checkSession(tc.client, true, reader, &stdout, &stderr)
+			code := checkSession(tc.client, true, false, reader, &stdout, &stderr)
 			var got liveResult
 			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 				t.Fatalf("result %s, diag %s, err %v", stdout.String(), stderr.String(), err)
@@ -159,7 +159,7 @@ func TestLiveSessionRequiresAgreementBetweenFilesAndReceipts(t *testing.T) {
 func TestPairingRejectsMixedOrReorderedEvents(t *testing.T) {
 	p := livePlan{Client: "claude", Tool: "Write"}
 	a := audit.Entry{Source: "hook:claude:Write", Probe: "a.x", Action: policy.ActionAllow, Disposition: policy.Proceed}
-	b := audit.Entry{Source: a.Source, Probe: "b.x", Action: policy.ActionDeny, Disposition: policy.Block, Findings: []policy.Finding{{RuleID: "tool/agent-config-tamper"}}}
+	b := audit.Entry{Source: a.Source, Probe: "b.x", Action: policy.ActionDeny, Disposition: policy.Block, Findings: []policy.Finding{{RuleID: "tool/agent-config-tamper", Action: policy.ActionDeny}}}
 	other := b
 	other.Probe = "b.y"
 	wrong := b

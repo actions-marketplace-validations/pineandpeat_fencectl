@@ -257,6 +257,7 @@ Configure and verify hooks
   doctor --deep [--json]                         Inspect selected user configuration files
   doctor --verify [--json]                       Check example hook messages in process (protocol only)
   doctor --live <claude|codex|pi> [--json]        Pair two manual test writes in one session
+  doctor --live <claude|codex|pi> --readonly     Verify a read and a blocked write under role readonly
   hook <agent> [--shadow]                        Handle one tool event received on stdin
 
 Control an operation
