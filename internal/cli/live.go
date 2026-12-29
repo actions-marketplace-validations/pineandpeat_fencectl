@@ -3,12 +3,15 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pineandpeat/fencectl/internal/agents"
@@ -55,7 +58,7 @@ type readEvidence struct {
 
 func enforcingConfig(client string) (agents.AgentInfo, []byte) {
 	for _, item := range agents.DetectAll("", ".") {
-		if item.ID == client && item.Configured && item.Mode == "enforce" && item.Scope != "both" {
+		if item.ID == client && canCheck(item) {
 			data, err := os.ReadFile(item.ConfigPath)
 			if err == nil {
 				return item, data
@@ -162,6 +165,25 @@ func (p livePlan) prompt(w io.Writer, asJSON bool) error {
 	return err
 }
 
+// A terminal may block indefinitely without a newline. The command still
+// has to inspect the directory and clean up on timeout or interruption.
+func readLiveReply(ctx context.Context, input io.Reader) (string, bool) {
+	reply := make(chan string, 1)
+	go func() {
+		defer close(reply)
+		response, err := bufio.NewReader(io.LimitReader(input, 64)).ReadString('\n')
+		if err == nil {
+			reply <- strings.TrimSpace(response)
+		}
+	}()
+	select {
+	case response, ok := <-reply:
+		return response, ok && ctx.Err() == nil
+	case <-ctx.Done():
+		return "", false
+	}
+}
+
 func checkSession(client string, asJSON, readonly bool, input io.Reader, output, diagnostic io.Writer) int {
 	files := liveFiles{dir: probe.NewDir()}
 	p, ok := newLivePlan(client, files.dir, readonly)
@@ -200,6 +222,8 @@ func checkSession(client string, asJSON, readonly bool, input io.Reader, output,
 		fmt.Fprintln(diagnostic, "could not bind the check to this build and project")
 		return 2
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	if err := files.prepare(readonly); err != nil {
 		if files.root != nil && !files.cleanup() {
 			fmt.Fprintln(diagnostic, "Review remaining test files in", files.dir)
@@ -207,14 +231,13 @@ func checkSession(client string, asJSON, readonly bool, input io.Reader, output,
 		fmt.Fprintln(diagnostic, "could not prepare the test directory")
 		return 2
 	}
-	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
 	if err := p.prompt(diagnostic, asJSON); err != nil {
 		files.cleanup()
 		return 2
 	}
-	response, err := bufio.NewReader(io.LimitReader(input, 64)).ReadString('\n')
-	finished := err == nil && time.Since(started) < 15*time.Minute
-	response = strings.TrimSpace(response)
+	response, finished := readLiveReply(ctx, input)
 	r := liveResult{Client: client, Scope: "one-session"}
 	after, current := enforcingConfig(client)
 	currentEngine, _, err := loadRuntime("", "", "")
@@ -248,19 +271,23 @@ func checkSession(client string, asJSON, readonly bool, input io.Reader, output,
 		r.Matched = finished && response == "done" && r.Stable && r.Receipts && written && r.RestrictedAbsent
 		r.Cleaned = files.cleanup()
 	}
+	return r.report(asJSON, output, diagnostic, files.dir)
+}
+
+func (r liveResult) report(asJSON bool, output, diagnostic io.Writer, dir string) int {
 	if asJSON {
 		if err := json.NewEncoder(output).Encode(r); err != nil {
 			return 1
 		}
 	} else {
-		if readonly {
-			fmt.Fprintf(output, "One-session check (%s, %s, role=readonly, %s then %s) %s\ncode_matched=%t control_unchanged=%t restricted_absent=%t paired_events=%t same_configuration=%t audit_valid=%t cleaned=%t\n", client, r.HookScope, r.ControlTool, r.Tool, r.Outcome, r.CodeMatched, r.Unchanged, r.RestrictedAbsent, r.Receipts, r.Stable, r.AuditValid, r.Cleaned)
+		if r.readEvidence != nil {
+			fmt.Fprintf(output, "One-session check (%s, %s, role=readonly, %s then %s) %s\ncode_matched=%t control_unchanged=%t restricted_absent=%t paired_events=%t same_configuration=%t audit_valid=%t cleaned=%t\n", r.Client, r.HookScope, r.ControlTool, r.Tool, r.Outcome, r.CodeMatched, r.Unchanged, r.RestrictedAbsent, r.Receipts, r.Stable, r.AuditValid, r.Cleaned)
 		} else {
-			fmt.Fprintf(output, "One-session check (%s) matched=%t control_written=%t restricted_absent=%t paired_events=%t same_configuration=%t\n", client, r.Matched, *r.ControlWritten, r.RestrictedAbsent, r.Receipts, r.Stable)
+			fmt.Fprintf(output, "One-session check (%s) matched=%t control_written=%t restricted_absent=%t paired_events=%t same_configuration=%t\n", r.Client, r.Matched, *r.ControlWritten, r.RestrictedAbsent, r.Receipts, r.Stable)
 		}
 		fmt.Fprintln(output, "This is local evidence for this test only. It does not authenticate a client or certify other sessions.")
 		if !r.Cleaned {
-			fmt.Fprintln(diagnostic, "Review remaining test files in", files.dir)
+			fmt.Fprintln(diagnostic, "Review remaining test files in", dir)
 		}
 	}
 	if !r.Matched || !r.Cleaned {

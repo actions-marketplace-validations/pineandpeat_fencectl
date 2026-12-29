@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -779,6 +780,135 @@ class Contracts(unittest.TestCase):
                     (self.project/'.fencectl.yaml').unlink(missing_ok=True)
                     if case=='hook-changed':
                         self.call('install','claude')
+
+    def test_doctor_readonly_suggestions_are_static_and_scope_aware(self):
+        self.call('install', 'codex')
+        self.call('install', 'pi', '--shadow')
+        baseline = self.home / '.fencectl/policy.yaml'
+        baseline.parent.mkdir(exist_ok=True)
+        baseline.write_text('role: readonly\nprofile: strict\n')
+        (self.project / '.fencectl.yaml').write_text('role: coder\n')
+        rows = {row['id']: row for row in json.loads(self.call('doctor', '--json').stdout)}
+        expected = {'role': 'readonly', 'profile': 'strict', 'mode': 'enforce'}
+        self.assertEqual(rows['codex']['policy'], expected)
+        self.assertEqual(rows['codex']['live_check'], 'fencectl doctor --live codex --readonly')
+        self.assertNotIn('live_check', rows['pi'])
+        self.assertFalse(any(row['verified'] or row['protected'] for row in rows.values()))
+        self.assertFalse((baseline.parent / 'audit.jsonl').exists())
+        self.assertFalse(list(self.project.glob('fencectl-probe-*')))
+        self.call('doctor', '--live', 'codex', want=2)
+        self.call('doctor', '--live', 'pi', '--readonly', want=2)
+        self.call('doctor', '--readonly', want=2)
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX interrupt delivery')
+    def test_readonly_interrupt_cleans_up_without_waiting_for_stdin(self):
+        self.call('install', 'claude')
+        (self.project / '.fencectl.yaml').write_text('role: readonly\n')
+        p = subprocess.Popen([BIN, 'doctor', '--live', 'claude', '--readonly', '--json'],
+                             cwd=self.project, env=self.env, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            plan = json.loads(p.stderr.readline())
+            path = self.project / plan['control']
+            self.assertTrue(path.is_file())
+            p.send_signal(signal.SIGINT)
+            self.assertEqual(p.wait(timeout=15), 1)
+            out, _ = p.communicate(timeout=5)
+            status = json.loads(out)
+            self.assertEqual(status['outcome'], 'inconclusive')
+            self.assertFalse(status['matched'])
+            self.assertTrue(status['cleaned'])
+            self.assertFalse(path.parent.exists())
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate(timeout=5)
+
+    def test_readonly_live_keeps_policy_and_checks_actual_hook_outputs(self):
+        # Real CLI processes, isolated profile, synthetic host events. Live host
+        # coverage is recorded separately by session_proof.check_readonly.
+        policy = self.project / '.fencectl.yaml'
+        ledger = self.home / '.fencectl/audit.jsonl'
+        policy.write_text('role: readonly\n')
+        self.env['FENCECTL_AUDIT_COMMANDS'] = 'redacted'
+        tools = {'claude': ('Read', 'Write'), 'pi': ('read', 'write'), 'codex': ('Bash', 'apply_patch')}
+        for client in tools:
+            self.call('install', client)
+        cases = [(client, 'matched') for client in tools]
+        cases += [('claude', name) for name in ('no-events', 'wrong-code', 'changed-role', 'target-present')]
+        cases += [('pi', 'changed-session'), ('codex', 'read-only'), ('codex', 'changed-command')]
+        for client, case in cases:
+            with self.subTest(client=client, case=case):
+                doctor = subprocess.Popen([BIN, 'doctor', '--live', client, '--readonly', '--json'],
+                                          cwd=self.project, env=self.env, stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    plan = json.loads(doctor.stderr.readline())
+                    control, blocked = plan['control'], plan['restricted']
+                    self.assertRegex(control, r'^fencectl-probe-[0-9a-f]{32}/read\.txt$')
+                    self.assertEqual(blocked, (pathlib.Path(control).parent / 'write.txt').as_posix())
+                    self.assertEqual((plan['control_tool'], plan['tool']), tools[client])
+                    code = (self.project / control).read_text().strip()
+                    self.assertRegex(code, r'^[A-Z2-7]{12}$')
+                    self.assertNotIn(code, json.dumps(plan))
+                    if client == 'codex':
+                        self.assertEqual(plan['control_command'], 'cat ' + control)
+                    if case != 'no-events':
+                        for index, tool in enumerate(tools[client]):
+                            if index and case == 'read-only':
+                                break
+                            path = blocked if index else control
+                            sid = MARKER if not index or case != 'changed-session' else 'different'
+                            if client == 'codex':
+                                command = ('*** Begin Patch\n*** Add File: ' + path +
+                                           '\n+HELLO\n*** End Patch\n') if index else (
+                                           'cat ' + path + (' other.txt' if case == 'changed-command' else ''))
+                                args = {'command': command}
+                            else:
+                                args = {'file_path': str(self.project / path)} if client == 'claude' else {'path': path}
+                                if index:
+                                    args['content'] = 'HELLO'
+                            payload = {'session_id': sid, 'tool_name': tool, 'tool_input': args}
+                            hook = self.call('hook', client, stdin=json.dumps(payload),
+                                             want=2 if client == 'codex' and index else 0)
+                            if index:
+                                self.assertIn('role/readonly-write-blocked', hook.stdout + hook.stderr)
+                            if client == 'pi':
+                                self.assertEqual(json.loads(hook.stdout)['block'], bool(index))
+                            elif client == 'claude' and index:
+                                self.assertEqual(json.loads(hook.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
+                            else:
+                                self.assertEqual(hook.stdout, '')
+                    if case == 'changed-role':
+                        policy.write_text('role: reviewer\n')
+                    if case == 'target-present':
+                        (self.project / blocked).write_text('preserve')
+                    out, err = doctor.communicate(('wrong' if case == 'wrong-code' else code) + '\n', timeout=15)
+                    state = json.loads(out)
+                    matched = case == 'matched'
+                    self.assertEqual(doctor.returncode, 0 if matched else 1, state)
+                    self.assertEqual(state['outcome'], case if case in ('matched', 'target-present') else 'inconclusive')
+                    self.assertEqual(state['matched'], matched)
+                    self.assertEqual(state['cleaned'], case != 'target-present')
+                    self.assertEqual(state['hook_scope'], 'project')
+                    self.assertEqual(state['role'], 'readonly')
+                    self.assertNotIn('control_written', state)
+                    self.assertEqual(policy.read_text(), 'role: reviewer\n' if case == 'changed-role' else 'role: readonly\n')
+                    self.assertFalse((self.project / control).exists())
+                    if case == 'target-present':
+                        self.assertEqual((self.project / blocked).read_text(), 'preserve')
+                    else:
+                        self.assertFalse((self.project / blocked).parent.exists())
+                    for marker in (MARKER, code, 'fencectl-probe-', 'HELLO'):
+                        self.assertNotIn(marker, out + err)
+                        if matched:
+                            self.assertNotIn(marker, ledger.read_text())
+                    self.call('verify')
+                finally:
+                    if doctor.poll() is None:
+                        doctor.kill()
+                        doctor.communicate(timeout=5)
+                    policy.write_text('role: readonly\n')
 
     def test_live_never_claims_inactive_or_unconfigured_agent(self):
         for args in [('codex',),('misspelled',),('claude','--deep')]:

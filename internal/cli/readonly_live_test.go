@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -266,3 +267,50 @@ func TestReadonlyPairNeedsTwoOrderedDecisions(t *testing.T) {
 		t.Fatal("unrelated probe contaminated session")
 	}
 }
+
+func TestLiveReadBackIsBoundedAndCancellable(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		valid bool
+	}{
+		{"ABCDEF234567\n", true}, {"ABCDEF234567\r\n", true}, {"ABCDEF234567", false}, {strings.Repeat("a", 65) + "\n", false},
+	} {
+		value, ok := readLiveReply(context.Background(), strings.NewReader(tc.input))
+		if ok != tc.valid || (ok && value != "ABCDEF234567") {
+			t.Fatalf("response accepted=%v", ok)
+		}
+	}
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if code, ok := readLiveReply(ctx, reader); ok || code != "" {
+		t.Fatal("cancelled challenge accepted")
+	}
+}
+
+func TestLivePreparationAndInterruptionPreserveExistingData(t *testing.T) {
+	fixture(t)
+	dir := probe.NewDir()
+	writeFixture(t, filepath.Join(dir, "keep.txt"), "keep")
+	f := liveFiles{dir: dir}
+	if err := f.prepare(true); err == nil || f.cleanup() {
+		t.Fatal("unexpected reuse of directory")
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "keep.txt")); err != nil || string(data) != "keep" {
+		t.Fatal("existing data changed")
+	}
+	callCLI(t, 0, "", "install", "pi")
+	writeFixture(t, ".fencectl.yaml", "role: readonly\n")
+	if rc := checkSession("pi", true, true, strings.NewReader(""), io.Discard, brokenLiveWriter{}); rc != 2 {
+		t.Fatal(rc)
+	}
+	if dirs, _ := filepath.Glob("fencectl-probe-*"); len(dirs) != 1 || dirs[0] != dir {
+		t.Fatal(dirs)
+	}
+}
+
+type brokenLiveWriter struct{}
+
+func (brokenLiveWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

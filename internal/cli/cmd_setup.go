@@ -178,15 +178,27 @@ func runDoctor(args []string) int {
 		return status
 	}
 
-	infos := agents.DetectAll(home, *dir)
+	if *cfgPath != "" {
+		fmt.Fprintln(os.Stderr, "use --config only with --deep or --verify. The inventory uses the project's normal policy.")
+		return 2
+	}
+	infos, effective := inventory(home, *dir)
+	status := 0
+	if effective == nil {
+		fmt.Fprintln(os.Stderr, "Effective policy unavailable. Check the user and project policy with fencectl policy validate.")
+		status = 2
+	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(infos)
-		return 0
+		return status
 	}
 
 	fmt.Println("fencectl Doctor — local configuration inventory")
+	if effective != nil {
+		fmt.Printf("  Effective policy: role=%s profile=%s mode=%s (runtime unverified)\n", effective.Role, effective.Profile, effective.Mode)
+	}
 	fmt.Printf("  %-24s %-9s %-14s %-15s %s\n", "AGENT", "ON PATH", "HOOK STATUS", "TRUST", "ACTION / DETAIL")
 	for _, info := range infos {
 		det := "no"
@@ -207,9 +219,13 @@ func runDoctor(args []string) int {
 		fmt.Printf("  %-24s %-9s %-14s %-15s %s\n", info.Name, det, statusLabel, info.Trusted, detail)
 	}
 	fmt.Println("\nConfigured means a matching file only. Activation, host trust and runtime enforcement remain unverified.")
-	fmt.Println("For one real session, run fencectl doctor --live <claude|codex|pi> from the project root after reviewing the enforcing hook.")
+	for _, info := range infos {
+		if info.LiveCheck != "" {
+			fmt.Printf("After reviewing the %s hook, run at the project root: %s\n", info.Name, info.LiveCheck)
+		}
+	}
 	fmt.Println("Use --verify for protocol examples only, or --deep to inspect selected user settings.")
-	return 0
+	return status
 }
 
 func runDoctorProtocolVerify(engine *policy.Engine, asJSON bool) int {

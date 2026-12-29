@@ -1,0 +1,101 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pineandpeat/fencectl/internal/audit"
+	"github.com/pineandpeat/fencectl/internal/policy"
+)
+
+func TestDoctorShowsEffectivePolicyWithoutClaimingDelivery(t *testing.T) {
+	fixture(t)
+	const target = "review"
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "DOCTOR_PRIVATE_TEST"
+	for _, client := range []string{"claude", "pi", "codex", "cursor"} {
+		args := []string{"install", client, "--dir", target}
+		if client == "pi" {
+			args = append(args, "--shadow")
+		}
+		callCLI(t, 0, "", args...)
+	}
+	callCLI(t, 0, "", "install", "codex", "--global")
+	writeFixture(t, policy.DefaultGlobalPolicyPath(), "role: readonly\nprofile: strict\nprotected_paths: ["+marker+"]\n")
+	writeFixture(t, filepath.Join(target, ".fencectl.yaml"), "role: coder\n")
+	out, diag := callCLI(t, 0, "", "doctor", "--dir", target)
+	if !strings.Contains(out, "role=readonly") || !strings.Contains(out, "profile=strict") ||
+		!strings.Contains(out, "fencectl doctor --live claude --readonly") || strings.Contains(out+diag, marker) {
+		t.Fatalf("effective policy or suggestion missing: %s %s", out, diag)
+	}
+	out, diag = callCLI(t, 0, "", "doctor", "--dir", target, "--json")
+	var rows []struct {
+		ID                  string
+		Verified, Protected bool
+		Policy              struct{ Role, Profile, Mode string }
+		Check               string `json:"live_check"`
+	}
+	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) == 0 || strings.Contains(out+diag, marker) {
+		t.Fatalf("bad inventory: %v", err)
+	}
+	for _, row := range rows {
+		if row.Verified || row.Protected {
+			t.Errorf("protection claimed for %s", row.ID)
+		}
+		if row.ID == "claude" {
+			if row.Policy.Role != "readonly" || row.Policy.Profile != "strict" || row.Policy.Mode != "enforce" || row.Check != "fencectl doctor --live claude --readonly" {
+				t.Errorf("unexpected %v", row)
+			}
+		} else if row.Check != "" {
+			t.Errorf("unexpected live check for %s", row.ID)
+		}
+	}
+	if dirs, err := filepath.Glob(filepath.Join(target, "fencectl-probe-*")); err != nil || len(dirs) != 0 {
+		t.Fatal(dirs, err)
+	}
+	if _, err := os.Lstat(audit.DefaultPath()); !os.IsNotExist(err) {
+		t.Fatal("static inventory wrote an audit event")
+	}
+}
+
+func TestDoctorOnlySuggestsFeasibleChecks(t *testing.T) {
+	fixture(t)
+	callCLI(t, 0, "", "install", "codex", "--global")
+	for _, tc := range []struct {
+		name, policy, hint, role string
+		status                   int
+	}{
+		{"default", "profile: balanced\n", "fencectl doctor --live codex", "default", 0},
+		{"readonly", "role: readonly\n", "fencectl doctor --live codex --readonly", "readonly", 0},
+		{"observe", "mode: shadow\nrole: readonly\n", "", "readonly", 0},
+		{"restricted-read", "role: readonly\ndefault_action: deny\n", "", "readonly", 0},
+		{"reviewer", "role: reviewer\n", "", "reviewer", 0},
+		{"invalid", "role: bad_setting\n", "", "", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFixture(t, policy.DefaultGlobalPolicyPath(), tc.policy)
+			out, diag := callCLI(t, tc.status, "", "doctor", "--json")
+			var rows []doctorRow
+			if err := json.Unmarshal([]byte(out), &rows); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				if row.ID != "codex" {
+					continue
+				}
+				if row.LiveCheck != tc.hint || (tc.status == 0 && (row.Policy == nil || row.Policy.Role != tc.role)) ||
+					(tc.status != 0 && (row.Policy != nil || !strings.Contains(diag, "unavailable"))) {
+					t.Fatalf("inventory %s, diagnostic %s", out, diag)
+				}
+				return
+			}
+			t.Fatal("missing client")
+		})
+	}
+	callCLI(t, 2, "", "doctor", "--config", "example.yaml")
+}
