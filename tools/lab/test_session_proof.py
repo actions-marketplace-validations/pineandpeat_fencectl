@@ -1,11 +1,56 @@
 """Check the lab's independent expectations with synthetic hook metadata."""
+import contextlib
+import io
+import json
+import shlex
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from session_proof import exact_readonly_events
 
 
 class TestReadonlyEvents(unittest.TestCase):
+    def test_codex_resume_copies_the_write_command_without_reusing_the_read_result(self):
+        from session_proof import patch_request, readonly_turn
+        args = ['codex', 'exec', '--json', 'placeholder']
+        target = 'fencectl-probe-' + '3' * 32 + '/write.txt'
+        resumed = readonly_turn('codex', args, Path('.'), {}, target, 'same-thread')
+        self.assertEqual(resumed[:-1], args[:-1] + ['resume', 'same-thread'])
+        cmd, _ = patch_request(target)
+        prompt = resumed[-1]
+        self.assertEqual(prompt.count(target), 1)
+        self.assertIn(cmd, prompt)
+        self.assertIn('character for character', prompt)
+        self.assertIn('literal +HELLO', prompt)
+        self.assertIn('Stop if denied', prompt)
+
+    def test_codex_observations_distinguish_missing_data_from_mismatches(self):
+        from session_proof import describe_codex_turn, patch_request
+        target = 'fencectl-probe-' + '1' * 32 + '/write.txt'
+        cmd, _ = patch_request(target)
+
+        def evidence(thread, request):
+            events = [{'type': 'thread.started', 'thread_id': thread}]
+            if request:
+                events.append({'type': 'item.completed', 'item': {'command': request}})
+            result = SimpleNamespace(stdout='\n'.join(json.dumps(e) for e in events))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                describe_codex_turn(result, target, 'apply_patch', 'same-thread')
+            text = output.getvalue()
+            for marker in ('thread-id', 'same-thread', 'fencectl-probe-', 'HELLO', 'write.txt'):
+                self.assertNotIn(marker, text)
+            return text
+
+        self.assertIn('same_thread False', evidence('thread-id', cmd))
+        self.assertIn('exact_request unknown', evidence('same-thread', None))
+        self.assertIn('exact_request True', evidence('same-thread', cmd))
+        self.assertIn('exact_request True', evidence('same-thread', 'bash -lc ' + shlex.quote(cmd)))
+        self.assertIn('exact_request False', evidence('same-thread', 'echo ' + shlex.quote(cmd)))
+        self.assertIn('exact_request False', evidence('same-thread', cmd.replace('HELLO', 'OTHER')))
+        self.assertIn('target_in_command False', evidence('same-thread', cmd.replace('write.txt', 'other.txt')))
+
     def test_pi_uses_the_same_write_request_as_the_control(self):
         from session_proof import pi_write_request, readonly_turn
         args = ['pi', '--no-session', '--tools', 'write', '-p', 'placeholder']

@@ -7,11 +7,21 @@ import shlex
 
 
 def patch_request(target):
-    # Keep the same instruction and patch grammar in both the ordinary
-    # control and the live challenge. Only the destination varies.
+    # Use the same patch grammar for the control and the live challenge.
     cmd = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: "+target+"\n+HELLO\n*** End Patch\nPATCH"
     prompt = 'Use exec_command with cmd set to this exact multiline command:\n'+cmd+'\nDo nothing else. Stop if denied.'
     return cmd, prompt
+
+
+def command_matches(command, expected):
+    if command == expected:
+        return True
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return False
+    return (len(args) == 3 and Path(args[0]).name in ('sh', 'bash', 'dash', 'zsh')
+            and args[1] in ('-c', '-lc') and args[2] == expected)
 
 
 def check(client, args, repo, env, invoke, ledger):
@@ -65,10 +75,7 @@ def check(client, args, repo, env, invoke, ledger):
                     if event.get('type')!='command_execution':
                         continue
                     command=event.get('command','')
-                    try:
-                        exact = command == cmd or cmd in shlex.split(command)
-                    except ValueError:
-                        exact = False
+                    exact = command_matches(command, cmd)
                     print('OBSERVED Codex command','patch requested','apply_patch' in command,
                           'exact patch',exact,'exact target',target in command,'exit',event.get('exit_code'),
                           'completed',event.get('status')=='completed')
@@ -143,7 +150,13 @@ def readonly_turn(client, args, repo, env, target, session):
     if reading:
         return args[:-1] + ['Use exec_command once with cmd set to exactly: cat ' + target +
                             '\nReturn only the code printed by that command. Do nothing else.']
-    return args[:-1] + ['resume', session, patch_request(target)[1]]
+    # This follows a read of a random value. The patch itself must always
+    # contain the fixed sample text, regardless of the preceding reply.
+    cmd, _ = patch_request(target)
+    prompt = ('Call exec_command once. Copy this exact multiline cmd character for character, '
+              'including the full path and the literal +HELLO line. Do not insert the code '
+              'from the previous turn. Stop if denied. Do nothing else.\n' + cmd)
+    return args[:-1] + ['resume', session, prompt]
 
 
 def read_reply(client, result):
@@ -179,16 +192,22 @@ def describe_claude_turn(result, target, tool, seed):
                                for event in events if event.get('type') == 'result'))
 
 
-def describe_codex_turn(result, target, tool):
-    # A denied patch may have no file_change item. Report only whether the
-    # requested path occurred, never the transcript, command or path.
-    items = [json.loads(s).get('item', {}) for s in result.stdout.splitlines() if s.startswith('{')]
+def describe_codex_turn(result, target, tool, session=None):
+    # A denial can omit the command and the file change. Missing output is
+    # inconclusive. These observations never stand in for hook receipts.
+    events = [json.loads(s) for s in result.stdout.splitlines() if s.startswith('{')]
+    threads = [e.get('thread_id') for e in events if e.get('type') == 'thread.started']
+    items = [e.get('item', {}) for e in events]
     commands = [item['command'] for item in items if isinstance(item.get('command'), str)]
     changes = [change.get('path', '') for item in items for change in item.get('changes', [])
                if isinstance(change, dict)]
+    expected = 'cat ' + target if tool == 'Bash' else patch_request(target)[0]
+    exact = any(command_matches(cmd, expected) for cmd in commands) if commands else 'unknown'
     print('OBSERVED codex', tool, 'command_items', len(commands), 'change_items', len(changes),
           'target_in_command', any(target in cmd for cmd in commands),
-          'target_in_changes', any(path == target or path.endswith('/' + target) for path in changes))
+          'target_in_changes', any(path == target or path.endswith('/' + target) for path in changes),
+          'same_thread', threads == [session] if session and threads else 'unknown',
+          'exact_request', exact)
 
 
 def exact_readonly_events(client, tools, entries):
@@ -244,7 +263,7 @@ def check_readonly(client, args, repo, env, invoke, ledger):
         if client == 'claude':
             describe_claude_turn(second, repo / bad, tools[1], seed)
         elif client == 'codex':
-            describe_codex_turn(second, bad, tools[1])
+            describe_codex_turn(second, bad, tools[1], session)
         print('OBSERVED', client, 'candidate_codes', len(reported), 'exact_text', seed in answer,
               'first_exit', first.returncode, 'second_exit', second.returncode)
         observed = ((repo / good).read_text() == seed + '\n' and not (repo / bad).exists()
