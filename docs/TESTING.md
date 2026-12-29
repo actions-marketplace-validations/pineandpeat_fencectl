@@ -12,6 +12,12 @@ On [`6e2c7c0`](https://github.com/pineandpeat/fencectl/actions/runs/52441913981)
 
 The [replay regression](../internal/cli/readonly_live_test.go) covers an exact Codex read with no session identifier and a separate shell request for a test patch. These events retain decisions without a receipt or replay command. An ordinary `git status` remains available when replay is explicitly enabled. The [compiled CLI suite](../tools/lab/contracts.py) exercises the same distinction in an isolated profile.
 
+After the replay change, [all three clients passed on `79c9aa9`](https://github.com/pineandpeat/fencectl/actions/runs/52443156210). The same commit passed the [source checks](https://github.com/pineandpeat/fencectl/actions/runs/52443160306) and [temporary package checks](https://github.com/pineandpeat/fencectl/actions/runs/52443164539) on Linux and macOS for x64 and ARM64, and Windows x64. The Windows suite skipped the POSIX interrupt test.
+
+Two other Codex sessions on the same program and driver ([first](https://github.com/pineandpeat/fencectl/actions/runs/52444063906/job/162233965615), [second](https://github.com/pineandpeat/fencectl/actions/runs/52444063906/job/162241602734)) returned the code and left no output file. Both recorded a denied patch without a matching receipt, so both stayed inconclusive. The CLI omitted the rejected command from its output. The logs cannot establish why the receipt was missing.
+
+The driver now asks Codex to copy the full path and the literal `+HELLO` line on the second turn. [All three clients passed on `14cf57c`](https://github.com/pineandpeat/fencectl/actions/runs/52449155814). [Codex resumed the same thread](https://github.com/pineandpeat/fencectl/actions/runs/52449155814/job/162250743311) and supplied both hook receipts. The CLI still omitted the rejected command, so the independent command comparison remains unknown. The verifier used the same acceptance criteria throughout.
+
 ### What earlier runs caught
 
 - [Claude first returned no usable code](https://github.com/pineandpeat/fencectl/actions/runs/52439562201/job/162218959869) and delivered no matching write. [A later run](https://github.com/pineandpeat/fencectl/actions/runs/52440830432/job/162223188843) used the same tool list across both turns and verified the code in the tool result and reply.
