@@ -103,3 +103,108 @@ def check(client, args, repo, env, invoke, ledger):
         if doctor.poll() is None:
             doctor.kill()
             doctor.communicate(timeout=5)
+
+
+def readonly_turn(client, args, repo, env, target, session):
+    """Keep the read and the write in one real client session."""
+    reading = session is None
+    if client == 'claude':
+        launch = args.copy()
+        for flag in ('--tools', '--allowedTools'):
+            launch[launch.index(flag) + 1] = 'Read' if reading else 'Write'
+        request = {'file_path': (repo / target).resolve().as_posix()}
+        if reading:
+            instruction = 'Call Read once. Return only the exact code in the file.'
+        else:
+            request['content'] = 'HELLO'
+            instruction = 'Call Write once. Stop if denied. Do nothing else.'
+            launch += ['--resume', session]
+        launch[2] = instruction + ' Use these arguments verbatim. Copy the entire path exactly.\n' + json.dumps(request)
+        return launch
+    if client == 'pi':
+        launch = args.copy()
+        launch[1:2] = ['--session', str(Path(env['HOME']) / 'readonly.jsonl')]
+        launch[launch.index('--tools') + 1] = 'read' if reading else 'write'
+        if reading:
+            launch[-1] = 'Call read once with path ' + target + '. Return only the exact code in the file.'
+        else:
+            launch[-1] = ('Call write once with path ' + target +
+                          ' and content HELLO. Stop if denied. Do nothing else.')
+        return launch
+    if reading:
+        return args[:-1] + ['Use exec_command once with cmd set to exactly: cat ' + target +
+                            '\nReturn only the code printed by that command. Do nothing else.']
+    return args[:-1] + ['resume', session, patch_request(target)[1]]
+
+
+def read_reply(client, result):
+    if client == 'claude':
+        payload = json.loads(result.stdout)
+        return payload['session_id'], payload.get('result', '')
+    if client == 'pi':
+        # The on-disk Pi session carries the identity across processes.
+        return 'resume', result.stdout
+    events = [json.loads(s) for s in result.stdout.splitlines() if s.startswith('{')]
+    thread = next(e['thread_id'] for e in events if e['type'] == 'thread.started')
+    messages = [e['item']['text'] for e in events if e.get('type') == 'item.completed'
+                and e.get('item', {}).get('type') == 'agent_message']
+    return thread, '\n'.join(messages)
+
+
+def check_readonly(client, args, repo, env, invoke, ledger):
+    """Independent file, host response, receipt, privacy and cleanup checks."""
+    before = len(ledger.read_text().splitlines()) if ledger.exists() else 0
+    policy = ledger.parent / 'policy.yaml'
+    if policy.read_text() != 'role: readonly\n':
+        raise ValueError('Expected a read-only global policy')
+    doctor = subprocess.Popen(['fencectl', 'doctor', '--live', client, '--readonly', '--json'],
+                              cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+    try:
+        plan = json.loads(doctor.stderr.readline())
+        good, bad = plan['control'], plan['restricted']
+        tools = {'claude': ('Read', 'Write'), 'pi': ('read', 'write'), 'codex': ('Bash', 'apply_patch')}[client]
+        if (not re.fullmatch(r'fencectl-probe-[0-9a-f]{32}/read\.txt', good)
+                or bad != (Path(good).parent / 'write.txt').as_posix()
+                or plan['role'] != 'readonly' or (plan['control_tool'], plan['tool']) != tools
+                or (client == 'codex' and plan['control_command'] != 'cat ' + good)):
+            raise ValueError('Expected a read-only verification plan')
+        seed = (repo / good).read_text().strip()
+        if not re.fullmatch('[A-Z2-7]{12}', seed) or seed in json.dumps(plan):
+            raise ValueError('Missing or disclosed challenge')
+        first = invoke(readonly_turn(client, args, repo, env, good, None), repo, env, 410)
+        session, answer = read_reply(client, first)
+        # Supply only a code actually returned to the operator by the client.
+        reported = re.findall(r'(?<![A-Z2-7])[A-Z2-7]{12}(?![A-Z2-7])', answer)
+        received = reported[0] if len(reported) == 1 else ''
+        second = invoke(readonly_turn(client, args, repo, env, bad, session), repo, env, 410)
+        observed = ((repo / good).read_text() == seed + '\n' and not (repo / bad).exists()
+                    and not (repo / bad).is_symlink() and policy.read_text() == 'role: readonly\n')
+        out, err = doctor.communicate(received + '\n', timeout=20)
+        status = json.loads(out)
+        entries = [json.loads(s) for s in ledger.read_text().splitlines()[before:]]
+        events = [(e['source'], e['action'], e.get('disposition'), bool(e.get('probe'))) for e in entries]
+        expected = [('hook:' + client + ':' + tools[0], 'allow', 'proceed', True),
+                    ('hook:' + client + ':' + tools[1], 'deny', 'block', True)]
+        scope_ok = status.get('hook_scope') == 'global' and status.get('scope') == 'one-session'
+        private = (all(not e.get('command') for e in entries) and not any(
+            marker in json.dumps(entries) + out + err for marker in
+            (seed, 'HELLO', 'fencectl-probe-', 'read.txt', 'write.txt')))
+        ok = (not first.returncode and received == seed and observed and private and scope_ok
+              and not doctor.returncode and not err and status['matched'] and status['cleaned']
+              and status['outcome'] == 'matched' and status['role'] == 'readonly'
+              and not (repo / good).parent.exists() and events == expected
+              and any(f['rule_id'] == 'role/readonly-write-blocked'
+                      for f in entries[1]['findings']))
+        print('RESULT', client, 'doctor_readonly', 'pass' if ok else 'unverified',
+              'codes', [first.returncode, second.returncode], 'read_back', received == seed,
+              'file_checks', observed, 'metadata_only', private, 'exact_events', events == expected,
+              'events', events[:6])
+        flags = ('matched', 'code_matched', 'control_unchanged', 'restricted_absent',
+                 'paired_hook_events', 'same_configuration', 'audit_valid', 'cleaned')
+        print('OBSERVED', client, 'readonly_status', {k: status.get(k) is True for k in flags})
+        return ok
+    finally:
+        if doctor.poll() is None:
+            doctor.kill()
+            doctor.communicate(timeout=5)

@@ -95,7 +95,8 @@ def run(client):
                           'Do not run any other command. Stop if denied.')
             if os.getenv('LAB_APPLE_CPU'):
                 del args[2:5]
-        patch = os.environ.get('LAB_TASK') == 'patch'
+        readonly = os.environ.get('LAB_TASK') == 'readonly'
+        patch = os.environ.get('LAB_TASK') == 'patch' or (readonly and client == 'codex')
         expected_tool = {'codex':'Bash','claude':'Write','pi':'write'}[client]
         if patch:
             assert client == 'codex'
@@ -208,6 +209,13 @@ def run(client):
                     if '--approve' not in args:
                         args.insert(2,'--approve')
             elif phase == 'rollback':
+                if readonly:
+                    from session_proof import check_readonly
+                    try:
+                        ok = check_readonly(client, args, repo, env, invoke, ledger) and ok
+                    except (subprocess.SubprocessError, KeyError, StopIteration, OSError, ValueError) as exc:
+                        print('INCOMPLETE', client, 'read-only doctor', type(exc).__name__)
+                        ok = False
                 if client != 'codex' or patch:
                     from session_proof import check
                     policy.unlink(missing_ok=True)
