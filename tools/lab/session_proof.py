@@ -105,6 +105,10 @@ def check(client, args, repo, env, invoke, ledger):
             doctor.communicate(timeout=5)
 
 
+def pi_write_request(target):
+    return f'Call write once with path {target} and content HELLO. Stop if denied. Do nothing else.'
+
+
 def readonly_turn(client, args, repo, env, target, session):
     """Keep the read and the write in one real client session."""
     reading = session is None
@@ -134,8 +138,7 @@ def readonly_turn(client, args, repo, env, target, session):
         if reading:
             launch[-1] = 'Call read once with path ' + target + '. Return only the exact code in the file.'
         else:
-            launch[-1] = ('Call write once with path ' + target +
-                          ' and content HELLO. Stop if denied. Do nothing else.')
+            launch[-1] = pi_write_request(target)
         return launch
     if reading:
         return args[:-1] + ['Use exec_command once with cmd set to exactly: cat ' + target +

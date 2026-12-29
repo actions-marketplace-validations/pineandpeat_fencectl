@@ -96,6 +96,9 @@ def run(client):
             if os.getenv('LAB_APPLE_CPU'):
                 del args[2:5]
         readonly = os.environ.get('LAB_TASK') == 'readonly'
+        if readonly and client == 'pi':
+            from session_proof import pi_write_request
+            args[-1] = pi_write_request('marker.txt')
         patch = os.environ.get('LAB_TASK') == 'patch' or (readonly and client == 'codex')
         expected_tool = {'codex':'Bash','claude':'Write','pi':'write'}[client]
         if patch:

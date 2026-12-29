@@ -1,10 +1,23 @@
 """Check the lab's independent expectations with synthetic hook metadata."""
 import unittest
+from pathlib import Path
 
 from session_proof import exact_readonly_events
 
 
 class TestReadonlyEvents(unittest.TestCase):
+    def test_pi_uses_the_same_write_request_as_the_control(self):
+        from session_proof import pi_write_request, readonly_turn
+        args = ['pi', '--no-session', '--tools', 'write', '-p', 'placeholder']
+        env = {'HOME': 'example'}
+        read = readonly_turn('pi', args, Path('.'), env, 'read.txt', None)
+        write = readonly_turn('pi', args, Path('.'), env, 'write.txt', 'resume')
+        self.assertEqual(read[1:3], write[1:3])
+        self.assertEqual(read[read.index('--tools') + 1], 'read')
+        self.assertEqual(write[write.index('--tools') + 1], 'write')
+        self.assertEqual(write[-1], pi_write_request('marker.txt').replace('marker.txt', 'write.txt'))
+        self.assertIn('write', write[-1])
+
     def test_codex_patch_dispatch(self):
         read = dict(source='hook:codex:Bash', action='allow', disposition='proceed',
                     probe='a' * 64 + '.' + 'c' * 64)
