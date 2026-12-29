@@ -94,13 +94,15 @@ fencectl doctor --live claude
 
 ## 只读审查与隐私
 
-让助手只审查、不修改时，可以在新的测试项目里创建 `.fencectl.yaml`，写入以下内容，再运行 `fencectl policy validate`。只读角色也会拦住上面验证流程里的第一次写入，建议分开测试。
+让助手只审查、不修改时，可以在新的测试项目里创建 `.fencectl.yaml`，写入以下内容，再运行 `fencectl policy validate`。只读角色会拦住前面验证流程里的第一次写入，请保留只读限制。
 
 ```yaml
 apiVersion: fencectl/v1
 version: 1
 role: readonly
 ```
+
+**v1.4.0 之后的开发版**支持[只读会话验证](GUIDE.md#verify-a-read-only-session)。先用 `fencectl doctor` 确认实际生效的角色，再运行 `fencectl doctor --live claude --readonly`。让客户端在同一会话中读出一次性校验码，再尝试一次普通文件写入。写入被拒后，回到终端输入校验码。仅凭文件不存在，无法判定拦截成功。
 
 自动发现的项目策略只能收紧已有规则。只有审阅过的文件才适合显式传给 `--config`。可以参考[配置示例和规则测试](../examples/README.md)。
 

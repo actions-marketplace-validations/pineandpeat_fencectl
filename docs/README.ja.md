@@ -94,13 +94,15 @@ fencectl doctor --live claude
 
 ## ポリシーとデータ
 
-読み取り専用のレビューを試すには、新しいテスト用プロジェクトの `.fencectl.yaml` に次の設定を保存し、`fencectl policy validate` を実行します。このロールでは先ほどの動作確認の 1 回目の書き込みも拒否されるため、別のテストに分けます。
+読み取り専用のレビューを試すには、新しいテスト用プロジェクトの `.fencectl.yaml` に次の設定を保存し、`fencectl policy validate` を実行します。このロールでは先ほどの動作確認の 1 回目の書き込みも拒否されます。確認のために制限を緩めないでください。
 
 ```yaml
 apiVersion: fencectl/v1
 version: 1
 role: readonly
 ```
+
+**v1.4.0 より後の開発版**では[読み取り専用のセッションを確認](GUIDE.md#verify-a-read-only-session)できます。`fencectl doctor` で適用中のロールを確認し、`fencectl doctor --live claude --readonly` を実行します。同じセッションで確認コードを読み取り、通常のファイルへの書き込みを 1 回だけ試します。拒否されたら端末にコードを入力します。ファイルが存在しないだけでは、フックが書き込みを止めた証拠にはなりません。
 
 自動検出したプロジェクトの設定は既存の制限を強める方向にだけ適用されます。`--config` で明示的に指定するファイルは事前に確認してください。[設定例とテスト](../examples/README.md)も参照できます。
 

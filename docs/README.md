@@ -10,7 +10,7 @@
 | See a decision safely | [Two commands](../README.md#try-a-decision) | One allow, one deny, no commands executed |
 | Connect one agent | [Setup and removal](GUIDE.md#start-with-a-disposable-project) | The client calls the hook and honors the response |
 | Diagnose a silent hook | [Troubleshooting](GUIDE.md#when-the-result-is-unexpected) | Scope, mode, trust, tool and process restart |
-| Review without changing files | [Example policies](../examples/README.md) | Expected decisions on actual inputs, with a control case |
+| Review without changing files | [Example policies](../examples/README.md) · [Read-only session](GUIDE.md#verify-a-read-only-session) | A permitted read and a role-based refusal on a development build |
 | Check a commit or pull request | [Git hook](GUIDE.md#git-and-mcp) · [GitHub Action](CI.md) | The staged snapshot or the intended pair of revisions |
 | Inspect an MCP connection | [Server configuration](GUIDE.md#route-one-mcp-connection) | What the wrapped server received |
 | Interpret prior decisions | [Audit and replay](GUIDE.md#policy-and-data) | Stored fields, privacy limits and incomplete histories |

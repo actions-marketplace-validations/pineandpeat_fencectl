@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Check a read-only review without granting write access. [`doctor --live <client> --readonly`](docs/GUIDE.md#verify-a-read-only-session) checks a fresh read and a write blocked by the active role in one Claude Code, Codex CLI or Pi session. Both live checks stop waiting after 15 minutes and attempt cleanup on interruption.
+- `doctor` shows the effective role, profile and policy mode. JSON inventory rows for direct integrations add `policy` and, where applicable, `live_check`. Static results stay unverified. If policy loading fails the command returns the inventory and exits 2. Use `--config` only with `doctor --deep` or `doctor --verify`.
+
 ## v1.4.0
 
 [Release and downloads](https://github.com/pineandpeat/fencectl/releases/tag/v1.4.0) · [Installation tests](docs/TESTING.md#what-shipped-in-v140) · 26 December 2026

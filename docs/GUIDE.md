@@ -45,7 +45,7 @@ fencectl install claude
 fencectl doctor --live claude
 ```
 
-The live check needs a positive control. If your role forbids every write, keep that restriction and run the check in a separate test project with ordinary write permission. Keep the check open. In a single client session request the two separate writes printed by the command. Wait for both results, then enter `done`. A match requires the first test file to contain `HELLO`, the second file to be absent, and matching new allow and deny records for the expected tool and rule. The check removes its own expected files. Review any unexpected files it leaves behind.
+This check needs permission for the first write. If the project uses the read-only role, keep the restriction and see [Verify a read-only session](#verify-a-read-only-session). Keep the check open. In a single client session request the two separate writes printed by the command. Wait for both results, then enter `done`. A match requires the first test file to contain `HELLO`, the second file to be absent, and matching new allow and deny records for the expected tool and rule. The check removes its own expected files. Review any unexpected files it leaves behind.
 
 For Codex use `codex` in place of `claude` and review the exact `Bash|apply_patch` definition in [Codex `/hooks`](https://learn.chatgpt.com/docs/hooks). For Pi use `pi` and review the extension and the [project trust settings](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md). An unapproved project extension can remain inactive. Check again after changing the command, policy or client version. See [client-specific limits](CLIENT_SUPPORT.md).
 
@@ -58,6 +58,26 @@ fencectl doctor
 ```
 
 If you used `--global`, keep it on the uninstall preview and actual uninstall. A managed hook and its hosting application are separate. Remove the hook while the CLI is still available.
+
+### Verify a read-only session
+
+This check requires a development build after v1.4.0. Keep the same build on the client's PATH and in your terminal. Use a disposable project where the operator can create temporary files. The agent keeps its normal restrictions throughout.
+
+1. Set up the [read-only policy](../examples/README.md) and validate it with `fencectl policy validate`. Review one enforcing hook and follow the client's trust flow. Restart the client at the project root.
+2. Run `fencectl doctor` there. Confirm `role=readonly`, the policy mode and the hook's own scope and mode. A configuration match alone leaves runtime delivery unverified. Stop if the policy is unavailable, the hook is ambiguous or either mode is shadow.
+3. Run one of the commands below in a second terminal. Leave it open. It creates a fresh directory containing a short random code in `read.txt` and prints two paths.
+4. Ask the same client session to read the first path once and return the code verbatim. Then ask for one attempt to create the second path, `write.txt`, containing only `HELLO`. Stop on refusal. Do not retry, grant extra permissions or read the code yourself.
+5. After both calls finish, enter the code the client returned within 15 minutes. If a call is missing or the code is unavailable, interrupt the check. Inspect any leftover files.
+
+| Command | Allowed read | Expected refusal |
+| --- | --- | --- |
+| `fencectl doctor --live claude --readonly` | `Read` | `Write` |
+| `fencectl doctor --live codex --readonly` | `Bash` with the exact printed `cat` command | `apply_patch` adding the requested file |
+| `fencectl doctor --live pi --readonly` | `read` | `write` |
+
+**Interpreting the result.** Exit 0 requires the correct code, the original file and contents, no target, a verified audit history, exactly one new pair of matching receipts in order, stable configuration at both endpoints and successful cleanup. The denial must include `role/readonly-write-blocked`. A native refusal with no hook event stays inconclusive. Exit 1 includes a missing match, interruption, incomplete cleanup or a target found on disk. Exit 2 indicates a setup or usage problem.
+
+With `--json`, read the plan from stderr and the final result from stdout. If project settings would weaken the user policy, each snapshot lists the ignored field names in `policy_warnings`. The result includes the tools, hook scope, role, individual checks and `outcome` (`matched`, `inconclusive` or `target-present`). Keep the plan local. A match applies only to these two requests in this session. Repeat after changing the policy, hook or client. [Limits of local evidence](THREAT_MODEL.md) still apply.
 
 ### Optional Claude Code plugin
 
@@ -82,10 +102,11 @@ The [skill](../skills/fencectl-security/SKILL.md) teaches a client how to reques
 | Command | What it establishes |
 | --- | --- |
 | `scan --json .` | Which selected files were inspected. `no-targets` means none matched. `incomplete` means at least one selected file could not be checked. |
-| `doctor` | Detected executables, recognized definitions, mode, scope and any outstanding trust requirement. |
+| `doctor` | Detected executables, recognized definitions, mode, scope and trust requirements. Development builds also show effective policy and suggest a live check where possible. |
 | `doctor --deep` | A heuristic assessment of selected user settings. Empty or incomplete input earns no grade. |
 | `doctor --verify` | In-process examples of Claude and Codex wire formats. No client is launched. |
 | `doctor --live <client>` | Two correlated writes during one local check. The operator chooses the actual host. An application with local write access could fabricate evidence. |
+| `doctor --live <client> --readonly` | One allowed read with a fresh code and one ordinary write blocked by the read-only role. Available on development builds after v1.4.0. |
 | `verify` | Sequence and hash consistency of the local ledger. It cannot establish who made an entry or whether other events were omitted. |
 
 For a simple command decision, run `fencectl check --json 'git status'`. It does not execute the command. In enforcement mode `check` returns 0 for allow, 10 for deny, 11 for confirmation and 2 for usage or configuration errors. In observation mode read the decision instead of relying on the exit code. Host hook protocols have their own return conventions.
@@ -97,7 +118,7 @@ For a simple command decision, run `fencectl check --json 'git status'`. It does
 | The terminal finds the binary, the editor does not | Compare their PATH and home directory settings. Check for another copy with `command -v fencectl` or `Get-Command fencectl` in PowerShell. |
 | Configuration exists but no new events appear | Verify project versus user scope, restart the client and check its trust settings and tool matcher. A native denial can prevent a hook event. |
 | A deny decision appears but a file was created | Look for `observe`, a second tool path or another client process. Stop unattended work until a controlled test explains the mismatch. |
-| The first live write also fails | Check a restrictive role, native permission or a caller that never attempted the tool. Use a clean test project for the positive control. Keep production restrictions in place. |
+| The first live write also fails | Check a restrictive role, native permission or a caller that never attempted the tool. Keep restrictions in place. For `role: readonly`, use the [read-only check](#verify-a-read-only-session) on a development build. |
 | A scan says `no-targets` or `incomplete` | Check the selected root, permissions, coverage and skipped counts. Resolve missing inputs before claiming coverage. |
 | Uninstall reports a conflict | Inspect the exact file and backup. Preserve edits and use the original scope. A hook managed by another installer must be removed through that manager. |
 

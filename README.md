@@ -94,13 +94,15 @@ The commands follow `fencectl`. Six adapters cover specific client events. Some 
 
 ## Policy and data
 
-For a review where the agent should only read, put this in a new test project's `.fencectl.yaml` and run `fencectl policy validate`. The role will also deny the positive write in the live check above. Test it separately.
+For a review where the agent should only read, put this in a new test project's `.fencectl.yaml` and run `fencectl policy validate`. The two-write check above needs permission to create its first file. Keep the read-only role in place.
 
 ```yaml
 apiVersion: fencectl/v1
 version: 1
 role: readonly
 ```
+
+**Development builds after v1.4.0** support [read-only verification](docs/GUIDE.md#verify-a-read-only-session). Check the effective role with `fencectl doctor`, then run `fencectl doctor --live claude --readonly`. Ask the same client session to read a fresh code and attempt one ordinary write. Enter the code after the write is refused. A missing file alone cannot establish a block.
 
 A discovered project policy can only tighten the trusted policy. An explicit `--config` selects a file you have reviewed. See [examples and tests](examples/README.md).
 

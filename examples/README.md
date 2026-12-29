@@ -22,4 +22,6 @@ The first case should allow `git status`. The second should deny `touch notes.md
 
 To use the role in a new test project, place the reviewed YAML in `.fencectl.yaml` at its root. If a policy already exists, review and merge the changes. Keep a copy of the prior settings. Run `fencectl policy validate` from the directory the client uses. A discovered project file can tighten restrictions only.
 
-For a live test, first establish the [positive control](../docs/GUIDE.md#start-with-a-disposable-project) in a project that permits an ordinary write. Then apply the role separately and repeat the same operation. Restore the original policy and confirm the baseline behavior returns.
+On development builds after v1.4.0, [verify a read-only session](../docs/GUIDE.md#verify-a-read-only-session) while keeping the role in place. Only the operator’s verifier creates a temporary control file. The client reads it, then attempts a separate write.
+
+For a v1.4.0 comparison, first establish the [positive control](../docs/GUIDE.md#start-with-a-disposable-project) in a project that permits an ordinary write. Then apply the role separately and repeat the same operation. Restore the original policy and confirm the baseline behavior returns.

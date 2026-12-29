@@ -19,7 +19,7 @@ Use a private, disposable cloud environment with an authorized test account and 
 5. Run `fencectl verify`. Restore the initial policy, preview `fencectl uninstall TARGET --dry-run`, remove the integration in the original scope and restart the client. Check that the existing preference remains. Request `pilot-removed.txt`. Require the expected contents and no new fencectl event for this operation.
 6. End the test session, sign out and dispose of the VM. Keep only anonymous counts, client versions and outcomes. Report sensitive details [privately](../SECURITY.md).
 
-For Claude Code, Codex CLI and Pi, use the [two-write live check](../README.md#start-with-a-disposable-project) as part of this exercise. Record its result separately from a role-based trial.
+For Claude Code, Codex CLI and Pi, use the [two-write live check](../README.md#start-with-a-disposable-project) as part of this exercise. For development builds after v1.4.0, run the [read-only check](GUIDE.md#verify-a-read-only-session) during step 4. Record each result separately. Omit the code, session ID, file paths and raw transcript.
 
 ## Independent setup
 

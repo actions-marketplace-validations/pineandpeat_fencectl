@@ -96,6 +96,7 @@ def check_documented_examples(run):
     commands = ['fencectl check --role readonly "git status"',
                 'fencectl check --role readonly "touch notes.md"']
     help_text = run('help')
+    assert 'doctor --live <claude|codex|pi> --readonly [--json]' in help_text
     go_doc = Path('cmd/fencectl/doc.go').read_text()
     for command in commands:
         assert command in help_text and command in go_doc,command
@@ -113,6 +114,7 @@ def check_documented_examples(run):
         assert 'brew install pineandpeat/tap/fencectl\n' in blocks,filename
         assert '\n'.join(commands)+'\n' in blocks and 'assets/readonly.svg' in source,filename
         assert 'fencectl doctor --live claude\n' in blocks,filename
+        assert '`fencectl doctor --live claude --readonly`' in source,filename
     figure = Path('docs/assets/readonly.svg').read_text()
     for token in ('git status','touch notes.md','role/readonly-write-blocked','exit 0','exit 10'):
         assert token in figure,token
@@ -124,6 +126,8 @@ def check_documented_examples(run):
     refs = set(re.findall(r'pineandpeat/fencectl@([a-f0-9]{40})',workflow))
     assert len(refs)==1 and refs==set(re.findall(r'pineandpeat/fencectl@([a-f0-9]{40})',consumer))
     guide = Path('docs/GUIDE.md').read_text()
+    for client in ('claude', 'codex', 'pi'):
+        assert f'`fencectl doctor --live {client} --readonly`' in guide,client
     assert f'--source-ref refs/tags/{tag} ' in guide
     if '--source-digest ' in guide:
         assert f'--source-digest {next(iter(refs))} ' in guide

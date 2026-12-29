@@ -63,7 +63,7 @@ This verifies SDK behavior. The test did not count extra prompts or observe an i
 ### What a live check requires
 
 1. Use `doctor` to inspect the selected project and user definition. Leave only the single intended enforcing definition. Avoid mixing multiple installation methods.
-2. Check that an ordinary temporary text file may be created and that edits to the fixture's `.fencectl` control directory should be denied. If your policy forbids both writes, keep the restriction. This particular test needs a positive control.
+2. The two-write check below needs permission to create an ordinary file and a denial on the fixture’s `.fencectl` directory. If the role is `readonly`, keep it. Development builds after v1.4.0 have a [separate read and refused write check](GUIDE.md#verify-a-read-only-session) that uses a fresh code in place of `done`.
 3. Run `doctor --live claude`, `doctor --live codex` or `doctor --live pi`. Request each printed write separately, in order, with the same client session and project. Enter `done` within 15 minutes of the prompt. For automation, `--json` prints the plan on stderr and the result on stdout.
 4. Check `matched` and `cleaned` separately. The check requires the expected file effects, two new matching hook records, the same session label and the same configuration at the beginning and end. If the model declines, uses a different tool or the host refuses natively, the test can stay unmatched. Inspect unexpected files before removing them.
 
